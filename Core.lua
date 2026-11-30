@@ -4,7 +4,7 @@ local ADDON, T05 = ...
 local D = T05.Data
 local CALLER = "T05Calc"
 
-T05.version = "0.5.0"
+T05.version = "0.5.1"
 
 ---------------------------------------------------------------------------
 -- API compatibility (Classic Era / SoD / Hardcore / Anniversary)

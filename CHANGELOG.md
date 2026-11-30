@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.1
+
+- The README that comes with the addon is new, written around the four tabs with a screenshot of each: what the Overview, Quests, Shopping list and Sets tabs show, the slash commands, where the prices come from and how the cost is worked out.
+- T0.5 Calc is now on CurseForge, so the CurseForge app installs and updates it. Nothing in the game changes from 0.5.0.
+
 ## 0.5.0
 
 - **A Sets tab.** It shows every Tier 0.5 piece of the class on show, with a section for each version the game offers, so a Druid sees Feline, Astral, Guardian and Mender, each with its eight pieces. Each piece says its slot and the stage that gives it, shows a tick when you have it, and has the game's own tooltip with its stats when you hover it. The tab opens at the version you have the most pieces of.

@@ -15,6 +15,7 @@ Running from a clone of this repository instead: the game wants the folder to be
 - `/t05`: opens the window (also available from the minimap addon menu)
 - `/t05 total`: total cost from scratch and amount left to pay, in chat
 - `/t05 list`: what is missing, T0 pieces included, in chat
+- `/t05 quests`: every quest of the chain, and whether the game says you have turned it in (a way to check what the addon reads)
 - `/t05 price`: re-reads the prices and shows how many items and T0 pieces have one, and from where (scan diagnostic)
 - `/t05 class druid`: view another class (warrior, paladin, hunter, rogue, priest, shaman, mage, warlock, druid)
 - `/t05 faction horde`: view the other faction
@@ -25,7 +26,7 @@ The window takes the color of the class it shows. Pick another class or faction 
 ### Tabs
 
 - **Overview**: what is **left to pay** (or the total cost, when you are planning another class), where the gold goes (quests, vendors, auction house, T0 pieces), your route through the 4 stages with a price on each, the **next step** with what to bring to it, and the 8 **T0 pieces** you turn in, each with its price. A line at the bottom says what has no price yet and what your Argent Dawn reputation means for the Hallowed Brazier.
-- **Quests**: the 4 stages and their 29 quests, with NPC, gold required, and required items (owned/required, AH price, crafting price, cost). Quests you've already turned in are checked off automatically, and the tab opens at the stage you are on. Your class's Bodley components are shown first, along with the spec-based set versions you can choose.
+- **Quests**: the 4 stages and their 29 quests, with NPC, gold required, and required items (owned/required, AH price, crafting price, cost). Quests you've turned in are checked off and minimized to one line (a stage that is all turned in, to its header): click one to open it again. The tab opens at the stage you are on. Your class's Bodley components are shown first, along with the spec-based set versions you can choose.
 - **Shopping list**: everything you still have to get, grouped by where you get it: the auction house, the T0 pieces, vendors, and quest items and loot to collect, with what each costs and a total.
 
 Of the AH price and the crafting price, the brighter one is the cheaper, and it is the one counted. Hover a row for details (AH buyout, crafting cost, scan age). Shift+click to link the item in chat.

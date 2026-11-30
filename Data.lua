@@ -283,6 +283,21 @@ D.stages = {
 	},
 }
 
+-- Forever has its own copy of every class quest: 16 ids a stage, one for each class and faction that had one, and a Horde Paladin's and
+-- an Alliance Shaman's, which only Forever has. (Listed in each quest's series on Wowhead Forever.) A character can only ever turn in
+-- its own class's, so any of these flagged means the stage's class quest is done, whichever class and faction it is.
+local function ids(first, last, ...)
+	local t = { ... }
+	for id = first, last do t[#t + 1] = id end
+	return t
+end
+D.foreverClassQuests = {
+	ids(84147, 84162, 97411, 97447), -- An Earnest Proposition
+	ids(84163, 84178, 97412, 97448), -- Just Compensation
+	ids(84179, 84194, 97413, 97449), -- Anthion's Parting Words
+	ids(84195, 84210, 97414, 97450), -- Saving the Best for Last
+}
+
 -- Bodley's components by class (Forever guides): { 1st component, 2nd component }
 D.classComponents = {
 	DRUID = { 22227, 22226 }, HUNTER = { 22228, 22229 }, MAGE = { 22226, 22228 },

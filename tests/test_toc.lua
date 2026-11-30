@@ -51,3 +51,17 @@ test("the slash commands the README names are registered", function()
   H.truthy(core:find('SLASH_T05CALC1 = "/t05"', 1, true), "/t05")
   H.truthy(core:find('SLASH_T05CALC2 = "/t05calc"', 1, true), "/t05calc")
 end)
+
+test("the files use only what the game's Lua (5.1) can read: no goto, no labels", function()
+  local _, files = H.toc()
+  local bad = {}
+  for _, rel in ipairs(files) do
+    local n = 0
+    for line in (H.readAll(H.addonDir .. "/" .. rel) .. "\n"):gmatch("([^\n]*)\n") do
+      n = n + 1
+      local code = line:gsub("%-%-.*$", "")               -- comments may say anything
+      if code:find("%f[%w_]goto%f[^%w_]") or code:find("::[%a_][%w_]*::") then bad[#bad + 1] = rel .. ":" .. n .. ": " .. line end
+    end
+  end
+  H.eq(table.concat(bad, "\n"), "", "syntax the game cannot read")
+end)

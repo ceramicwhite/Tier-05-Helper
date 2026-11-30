@@ -323,6 +323,12 @@ test("the quests of a turned-in stage show no prices, and a farm item says farm 
   local T05, env = open({ done = { [first.A] = true, [first.H] = true } })
   env.T05CalcDB.tab = "quests"
   T05.UI:Refresh()
+  for _, row in ipairs(T05.UI.rows) do                -- stage 1 is minimized: open it, and its quest
+    if row:IsShown() and row.name:GetText():find("Stage 1", 1, true) then row:Click(); break end
+  end
+  for _, row in ipairs(T05.UI.rows) do
+    if row:IsShown() and row.name:GetText():find("An Earnest Proposition", 1, true) then row:Click(); break end
+  end
   local sample, farms
   for _, row in ipairs(T05.UI.rows) do
     if row:IsShown() and row.itemID == 21928 then sample = row end -- the Winterspring Blood Sample
@@ -514,4 +520,89 @@ test("/t05 price also reports the T0 pieces for a player with only Auction House
   local out = table.concat(chat, "\n")
   H.truthy(out:find("of the T0 pieces for", 1, true), out)
   H.truthy(out:find("1/", 1, true), "the helm is priced: " .. out)
+end)
+
+---------------------------------------------------------------------------
+-- Turned-in quests are checked off and minimized
+---------------------------------------------------------------------------
+local function shownRow(T05, match)
+  for _, row in ipairs(T05.UI.rows) do
+    if row:IsShown() and match(row) then return row end
+  end
+end
+
+local function named(text) return function(row) return row.name:GetText():find(text, 1, true) end end
+local function forItem(id) return function(row) return row.itemID == id end end
+
+local function questsTab(T05, env)
+  env.T05CalcDB.tab = "quests"
+  T05.UI:Refresh()
+end
+
+test("a turned-in quest is checked off and minimized: what it asked for is hidden until you open it", function()
+  local T05, env = open({ done = { [8921] = true } })   -- The Ectoplasmic Distiller, and so the quest before it
+  questsTab(T05, env)
+  local row = shownRow(T05, named("The Ectoplasmic Distiller"))
+  H.truthy(row, "the quest is still listed")
+  H.truthy(row.c[4]:GetText():find("show", 1, true), "and says it can be opened: " .. row.c[4]:GetText())
+  H.falsy(nil ~= shownRow(T05, forItem(16006)), "the converter it asked for is hidden")
+  H.truthy(shownRow(T05, forItem(21937)), "while the next quest, not turned in, shows what it asks for")
+  row:Click()
+  H.truthy(shownRow(T05, forItem(16006)), "opened by a click")
+  H.truthy(shownRow(T05, named("The Ectoplasmic Distiller")).c[4]:GetText():find("hide", 1, true))
+  shownRow(T05, named("The Ectoplasmic Distiller")):Click()
+  H.falsy(nil ~= shownRow(T05, forItem(16006)), "closed by another")
+end)
+
+test("a stage that is all turned in is minimized to its header, and opens on a click", function()
+  local probe = Boot.boot({})
+  local first = probe.Data.sets.DRUID.quests[1]
+  local T05, env = open({ done = { [first.A] = true, [first.H] = true } })
+  questsTab(T05, env)
+  H.falsy(nil ~= shownRow(T05, named("An Earnest Proposition")), "stage 1's quest is out of the list")
+  local header = shownRow(T05, named("Stage 1"))
+  H.truthy(header.c[3]:GetText():find("show", 1, true), header.c[3]:GetText())
+  H.truthy(shownRow(T05, named("Stage 2")), "the next stage is there")
+  header:Click()
+  local quest = shownRow(T05, named("An Earnest Proposition"))
+  H.truthy(quest, "opened by a click on the stage")
+  H.falsy(nil ~= shownRow(T05, forItem(21928)), "the quest itself is still minimized")
+  quest:Click()
+  H.truthy(shownRow(T05, forItem(21928)), "and opens on its own click")
+  shownRow(T05, named("Stage 1")):Click()
+  H.falsy(nil ~= shownRow(T05, named("An Earnest Proposition")), "the stage closes again")
+end)
+
+test("what you opened stays open when the window refreshes", function()
+  local T05, env = open({ done = { [8921] = true } })
+  questsTab(T05, env)
+  shownRow(T05, named("The Ectoplasmic Distiller")):Click()
+  T05.UI:Refresh()
+  T05.UI:Refresh()
+  H.truthy(shownRow(T05, forItem(16006)), "still open")
+end)
+
+test("when planning another class nothing is minimized, because none of it is yours", function()
+  local T05, env = open({ done = { [8921] = true } })
+  T05.viewClass = "MAGE"
+  questsTab(T05, env)
+  H.truthy(shownRow(T05, forItem(16006)), "the Distiller's items are all there")
+  H.truthy(shownRow(T05, named("An Earnest Proposition")), "and so is stage 1")
+end)
+
+test("/t05 quests lists every quest with what the game says, and flags the ones only the chain implies", function()
+  local probe = Boot.boot({})
+  local first = probe.Data.sets.DRUID.quests[1]
+  local T05, env, _, chat = open({ done = { [first.A] = true, [8921] = true } })
+  env.SlashCmdList.T05CALC("quests")
+  local out = table.concat(chat, "\n")
+  H.truthy(out:find("[x] An Earnest Proposition", 1, true), out)
+  H.truthy(out:find("[x] The Ectoplasmic Distiller", 1, true))
+  H.truthy(out:find("[x] A Supernatural Device", 1, true), "implied by the quest after it")
+  H.truthy(out:find("the chain says so", 1, true), "and said to be implied")
+  H.truthy(out:find("[ ] Hunting for Ectoplasm", 1, true), "a quest not done")
+  T05.viewClass = "MAGE"
+  for i = #chat, 1, -1 do chat[i] = nil end
+  env.SlashCmdList.T05CALC("quests")
+  H.truthy(table.concat(chat, "\n"):find("your own class", 1, true), "it only reads your own character")
 end)

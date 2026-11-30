@@ -78,6 +78,11 @@ local function rowLeave(self)
 end
 
 local function rowClick(self)
+	if self.toggle then
+		self.toggle()
+		UI:Refresh()
+		return
+	end
 	if self.itemID and IsShiftKeyDown() then
 		local _, link = API.GetItemInfo(self.itemID)
 		local insert = ChatEdit_InsertLink or (ChatFrameUtil and ChatFrameUtil.InsertLink)
@@ -243,8 +248,8 @@ function UI:SetRow(i, y, s)
 		for k = 1, 4 do row.c[k]:SetTextColor(C.text[1], C.text[2], C.text[3], 1) end
 	end
 
-	row.itemID, row.tip = s.itemID, s.tip
-	row:EnableMouse((s.itemID or s.tip) and true or false)
+	row.itemID, row.tip, row.toggle = s.itemID, s.tip, s.toggle
+	row:EnableMouse((s.itemID or s.tip or s.toggle) and true or false)
 	row:Show()
 	return h
 end
@@ -278,6 +283,7 @@ function UI:Create()
 	if self.frame then return end
 	local db = T05CalcDB
 	self.rows, self.accent = {}, C.gold
+	self.open = { stage = {}, quest = {} }   -- turned-in stages and quests the player has opened; minimized otherwise
 
 	local f = CreateFrame("Frame", "T05CalcFrame", UIParent)
 	self.frame = f
@@ -985,14 +991,20 @@ function UI:QuestRows(r, z, rows)
 	for s, stage in ipairs(D.stages) do
 		local st = r.stages[s]
 		local done = r.own and r.prog.stageDone[s]
+		local stageOpen = not done or self.open.stage[s]
 		add({ kind = "gap" })
 		add({ kind = "section", anchor = (s == openStage), text = string.format("Stage %d  ·  %s", s, stageName(stage.title)),
-			c3 = done and paint("done", C.green) or paint(string.format("%d of %d quests", st.done, st.quests), C.muted),
+			c3 = done and paint(stageOpen and "done · hide" or "done · show", C.green)
+				or paint(string.format("%d of %d quests", st.done, st.quests), C.muted),
 			c4 = done and TICK or stageCost(z.stages[s]),
-			tip = { stage.title, "What the whole stage costs from scratch: " .. T05.PlainMoney(z.stages[s].cost) } })
+			toggle = done and function() self.open.stage[s] = not self.open.stage[s] end or nil,
+			tip = { stage.title, "What the whole stage costs from scratch: " .. T05.PlainMoney(z.stages[s].cost),
+				done and "Every quest of it is turned in. Click to show or hide them." or nil } })
 
-		for qi, q in ipairs(stage.quests) do
+		for qi, q in ipairs(stageOpen and stage.quests or {}) do
 			local isDone = r.prog.done[s][qi]
+			local key = s .. ":" .. qi
+			local minimized = r.own and isDone and not self.open.quest[key]
 			local state = "todo"
 			if r.own then
 				if isDone then state = "done" elseif not currentFound then state = "current"; currentFound = true end
@@ -1006,57 +1018,61 @@ function UI:QuestRows(r, z, rows)
 			if q.gold then tip[#tip + 1] = paint("Gold to hand in: ", C.gold) .. T05.PlainMoney(q.gold) end
 			if q.note then tip[#tip + 1] = q.note end
 			tip[#tip + 1] = paint("Quest ID " .. table.concat(ids, ", "), C.faint)
+			if r.own and isDone then tip[#tip + 1] = paint("Turned in. Click to show or hide what it asked for.", C.green) end
 			add({ kind = "quest", state = state, tip = tip,
 				text = (isDone and paint(title, C.faint) or paint(title, state == "current" and C.gold or C.text))
 					.. paint("   " .. (npc or ""), C.faint),
-				c4 = (q.gold and not isDone) and money(q.gold) or nil })
+				c4 = (r.own and isDone) and paint(minimized and "show" or "hide", C.faint) or (q.gold and money(q.gold) or nil),
+				toggle = (r.own and isDone) and function() self.open.quest[key] = not self.open.quest[key] end or nil })
 
-			local zebra = false
-			for _, it in ipairs(q.items or {}) do
-				local id = T05:ResolveItem(it[1], faction)
-				add(itemRow(id, it[2], byId[id], { indent = 1, done = isDone, zebra = zebra }))
-				zebra = not zebra
-			end
-
-			if q.name == "Three Kings of Flame" and T05CalcDB.duke and D.hasDuke then
-				for _, it in ipairs(D.dukeExtras) do
-					add(itemRow(it[1], it[2], byId[it[1]], { indent = 1, done = isDone, zebra = zebra, suffix = paint(" (Duke)", C.faint) }))
+			if not minimized then   -- a turned-in quest shows only its own line until it is opened
+				local zebra = false
+				for _, it in ipairs(q.items or {}) do
+					local id = T05:ResolveItem(it[1], faction)
+					add(itemRow(id, it[2], byId[id], { indent = 1, done = isDone, zebra = zebra }))
 					zebra = not zebra
 				end
-			end
 
-			if q.choice then
-				-- the version of the component depends on the class: yours first
-				local mine = D.classComponents[class] and D.classComponents[class][q.component]
-				local list = {}
-				for _, opt in ipairs(q.choice) do
-					if opt.item == mine then table.insert(list, 1, opt) else list[#list + 1] = opt end
+				if q.name == "Three Kings of Flame" and T05CalcDB.duke and D.hasDuke then
+					for _, it in ipairs(D.dukeExtras) do
+						add(itemRow(it[1], it[2], byId[it[1]], { indent = 1, done = isDone, zebra = zebra, suffix = paint(" (Duke)", C.faint) }))
+						zebra = not zebra
+					end
 				end
-				for _, opt in ipairs(list) do
-					local isMine = (opt.item == mine)
-					local have = T05CalcDB.useInv and (T05:Count(opt.item)) or 0
-					add({ kind = "item", indent = 1, zebra = zebra, icon = opt.item, quality = T05:ItemQuality(opt.item), itemID = opt.item,
-						dim = not isMine,
-						text = (isMine and paint("For you:  ", C.gold) or paint("Other class:  ", C.faint))
-							.. paint(T05:ItemName(opt.item), isMine and C.text or C.faint) .. paint("   " .. opt.where, C.faint),
-						c1 = (isMine and not isDone) and haveText(have, 1) or "",
-						c4 = isMine and paint((opt.boss:match("^(.-) %-") or opt.boss), C.muted) or nil,
-						tip = { "Where: " .. opt.where, "The boss you summon next: " .. opt.boss,
-							isMine and paint("The version for your class, according to the guides.", C.green) or paint("Another class's version.", C.faint) } })
-					zebra = not zebra
-				end
-			end
 
-			if q.ids == "CLASS" and q.t0 then
-				if D.isForever and D.specVersions[class] then
-					add({ kind = "note", indent = 1, text = paint("Reward by specialization: ", C.gold) .. D.specVersions[class],
-						tip = { "Specialization versions (WoW Forever)", D.specVersions[class], "The cost is the same whichever version you pick." } })
+				if q.choice then
+					-- the version of the component depends on the class: yours first
+					local mine = D.classComponents[class] and D.classComponents[class][q.component]
+					local list = {}
+					for _, opt in ipairs(q.choice) do
+						if opt.item == mine then table.insert(list, 1, opt) else list[#list + 1] = opt end
+					end
+					for _, opt in ipairs(list) do
+						local isMine = (opt.item == mine)
+						local have = T05CalcDB.useInv and (T05:Count(opt.item)) or 0
+						add({ kind = "item", indent = 1, zebra = zebra, icon = opt.item, quality = T05:ItemQuality(opt.item), itemID = opt.item,
+							dim = not isMine,
+							text = (isMine and paint("For you:  ", C.gold) or paint("Other class:  ", C.faint))
+								.. paint(T05:ItemName(opt.item), isMine and C.text or C.faint) .. paint("   " .. opt.where, C.faint),
+							c1 = (isMine and not isDone) and haveText(have, 1) or "",
+							c4 = isMine and paint((opt.boss:match("^(.-) %-") or opt.boss), C.muted) or nil,
+							tip = { "Where: " .. opt.where, "The boss you summon next: " .. opt.boss,
+								isMine and paint("The version for your class, according to the guides.", C.green) or paint("Another class's version.", C.faint) } })
+						zebra = not zebra
+					end
 				end
-				for _, slot in ipairs(q.t0) do
-					local p = t0[set[slot][1]] or { t0 = set[slot][1], t05 = set[slot][2], slot = slot, stage = s, have = false, bind = T05:BindType(set[slot][1]) }
-					local owned05 = r.own and T05:HasItem(set[slot][2])
-					add(pieceRow(p, { indent = 1, zebra = zebra, owned05 = owned05, done = isDone }))
-					zebra = not zebra
+
+				if q.ids == "CLASS" and q.t0 then
+					if D.isForever and D.specVersions[class] then
+						add({ kind = "note", indent = 1, text = paint("Reward by specialization: ", C.gold) .. D.specVersions[class],
+							tip = { "Specialization versions (WoW Forever)", D.specVersions[class], "The cost is the same whichever version you pick." } })
+					end
+					for _, slot in ipairs(q.t0) do
+						local p = t0[set[slot][1]] or { t0 = set[slot][1], t05 = set[slot][2], slot = slot, stage = s, have = false, bind = T05:BindType(set[slot][1]) }
+						local owned05 = r.own and T05:HasItem(set[slot][2])
+						add(pieceRow(p, { indent = 1, zebra = zebra, owned05 = owned05, done = isDone }))
+						zebra = not zebra
+					end
 				end
 			end
 		end

@@ -2,7 +2,7 @@
 ## Title: |cff33ccffT0.5|r Calc
 ## Notes: Total cost in gold, every quest and every item for the Tier 0.5 (Dungeon Set 2) upgrade. Prices from Auctionator. Made for WoW Forever.
 ## Author: jazzy
-## Version: 0.1.0
+## Version: 0.2.0
 ## X-License: MIT
 ## IconTexture: Interface\Icons\INV_Misc_Coin_01
 ## AddonCompartmentFunc: T05Calc_OnAddonCompartmentClick

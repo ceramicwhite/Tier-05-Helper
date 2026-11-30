@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.0
+
+- Quests you have turned in are checked off and minimized: a turned-in quest shrinks to one line, and a stage that is all turned in to its header. Click either to open it again. Another class's quests, which you are only planning, are never minimized.
+- Forever's own copies of the class quests are recognised (an Alliance Shaman's and a Horde Paladin's included), so a stage is not missed when the game flags Forever's quest ids rather than the original ones.
+- `/t05 quests` lists every quest of the chain with what the game says about it, so you can see for yourself which ones it reads as turned in.
+
 ## 0.1.0
 
 - A new window. The Overview tab shows what is left to pay as one big figure, where the gold goes, your route through the four stages, the next step with what to bring to it, and every T0 piece with its price. The Quests and Shopping list tabs are redrawn to match. Pick any class and faction to plan its set: the window takes the class's color.

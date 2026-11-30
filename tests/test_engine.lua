@@ -8,14 +8,15 @@ local G = 10000 -- one gold, in copper
 
 -- opts.prices: item id -> copper (the Auctionator stub); opts.ahtg: the AHTG_DB global of Auction House To Go; opts.faction: the
 -- player's faction group; opts.bind: item id -> bind type (1 BoP, 2 BoE); opts.owned: item id -> count; opts.standing: reputation
--- reaction; opts.tsm: item id -> copper from TradeSkillMaster; opts.classic: load as a Classic Era client, where the Duke of Cynders still exists, instead of WoW Forever.
+-- reaction; opts.class: the player's class token; opts.done: set of quest ids turned in; opts.tsm: item id -> copper from TradeSkillMaster; opts.classic: load as a Classic Era client, where the Duke of Cynders still exists, instead of WoW Forever.
 local function load(opts)
   opts = opts or {}
   local env = setmetatable({
     CreateFrame = function() return setmetatable({}, { __index = function() return function() end end }) end,
     SlashCmdList = {},
     DEFAULT_CHAT_FRAME = { AddMessage = function() end },
-    UnitClass = function() return "Druid", "DRUID" end,
+    UnitClass = function() return opts.class or "DRUID", opts.class or "DRUID" end,
+    C_QuestLog = { IsQuestFlaggedCompleted = function(id) return (opts.done or {})[id] and true or false end },
     UnitFactionGroup = function() return opts.faction or "Alliance" end,
     GetFactionInfoByID = function() return "Argent Dawn", nil, opts.standing or 6 end,
     GetItemCount = function(id) return (opts.owned or {})[id] or 0 end,
@@ -367,4 +368,40 @@ test("the oldest scan counts the T0 pieces' prices too", function()
   local res = T05:Compute("DRUID", "A", { useInv = false, useProgress = false, buyT0 = true })
   H.eq(t0row(res, head).age, 20, "last seen on day 4990, and it is day 5010")
   H.eq(res.oldestAge, 20)
+end)
+
+-- the quest of a stage that a class turns in with its own set (the others are the same for everyone)
+local function classQuestIndex(D, stage)
+  for qi, q in ipairs(D.stages[stage].quests) do
+    if q.ids == "CLASS" then return qi end
+  end
+end
+
+test("a class quest counts as turned in under Forever's own quest ids, in every stage", function()
+  local D = load().Data
+  for s = 1, 4 do
+    local qi = classQuestIndex(D, s)
+    H.truthy(qi, "stage " .. s .. " has a class quest")
+    local id = D.foreverClassQuests[s][1]
+    local res = load({ done = { [id] = true } }):Compute("DRUID", "A", { useInv = false, useProgress = true, buyT0 = false })
+    H.truthy(res.prog.done[s][qi], "stage " .. s .. ": quest " .. id .. " turned in")
+    H.eq(res.prog.stageDone[s], qi == #D.stages[s].quests, "a stage is done when its last quest is")
+  end
+end)
+
+test("a Horde Paladin's and an Alliance Shaman's class quests exist only on Forever, and count too", function()
+  local D = load().Data
+  local paladin = load({ class = "PALADIN", faction = "Horde", done = { [97411] = true } })
+  H.truthy(paladin:Compute("PALADIN", "H", { useInv = false, useProgress = true }).prog.done[1][classQuestIndex(D, 1)])
+  local shaman = load({ class = "SHAMAN", faction = "Alliance", done = { [97450] = true } })
+  local res = shaman:Compute("SHAMAN", "A", { useInv = false, useProgress = true })
+  H.truthy(res.prog.done[4][classQuestIndex(D, 4)], "stage 4's Forever quest for an Alliance Shaman")
+  H.truthy(res.prog.stageDone[4])
+end)
+
+test("another class's quest id does not turn a quest in for this one unless the game flagged it", function()
+  local res = load({ done = {} }):Compute("DRUID", "A", { useInv = false, useProgress = true })
+  for s = 1, 4 do
+    for qi in ipairs(res.prog.done[s]) do H.falsy(res.prog.done[s][qi], "nothing is done: " .. s .. "/" .. qi) end
+  end
 end)

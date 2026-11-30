@@ -80,3 +80,19 @@ test("every craft recipe is made of item ids and quantities", function()
     end
   end
 end)
+
+test("Forever's own class quests: four families of 18 ids, none shared with each other or with the original ones", function()
+  local D = loadData()
+  H.eq(#D.foreverClassQuests, 4, "one family for each stage")
+  local seen = {}
+  for _, class in ipairs(D.classOrder) do
+    for _, quest in ipairs(D.sets[class].quests) do for _, id in pairs(quest) do seen[id] = "original" end end
+  end
+  for s, family in ipairs(D.foreverClassQuests) do
+    H.eq(#family, 18, "stage " .. s .. ": the 16 Forever copies, and the Horde Paladin's and Alliance Shaman's")
+    for _, id in ipairs(family) do
+      H.falsy(seen[id], "quest id " .. id .. " is used twice (" .. tostring(seen[id]) .. ")")
+      seen[id] = "stage " .. s
+    end
+  end
+end)

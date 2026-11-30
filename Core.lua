@@ -4,7 +4,7 @@ local ADDON, T05 = ...
 local D = T05.Data
 local CALLER = "T05Calc"
 
-T05.version = "0.1.0"
+T05.version = "0.2.0"
 
 ---------------------------------------------------------------------------
 -- API compatibility (Classic Era / SoD / Hardcore / Anniversary)
@@ -374,6 +374,10 @@ function T05:ComputeProgress(class, faction, own)
 	for i, e in ipairs(prog.flat) do
 		local flagged = self:QuestFlagged(self:QuestIDs(e.q, e.s, class, faction))
 		if not flagged and e.q.ids == "CLASS" then
+			-- Forever's own copies of the class quests, whichever one this character has
+			flagged = self:QuestFlagged(D.foreverClassQuests[e.s])
+		end
+		if not flagged and e.q.ids == "CLASS" then
 			-- already owns every T0.5 piece of the stage » stage done
 			local all = true
 			for _, slot in ipairs(D.stages[e.s].slots) do
@@ -594,6 +598,34 @@ function T05:PrintSummary()
 	if not self:HasAuctionator() then
 		self:Print("|cffff4444Auctionator not detected|r: AH prices are unavailable.")
 	end
+end
+
+-- Which quests the game says are turned in, and which the chain only implies (a quest after them is turned in). For checking that the
+-- ids this addon reads are the ones the game sets.
+function T05:PrintQuests()
+	local class, faction = self.viewClass, self.viewFaction
+	if class ~= self:PlayerClass() or faction ~= self:PlayerFaction() then
+		self:Print("This reads your own character: switch to your own class and faction first (/t05 class, /t05 faction, or My character in the window).")
+		return
+	end
+	local prog = self:ComputeProgress(class, faction, true)
+	self:Print(string.format("Quests of the chain for %s (the game's own flag, C_QuestLog.IsQuestFlaggedCompleted):", self:ClassName(class)))
+	local done, total = 0, 0
+	for s, stage in ipairs(D.stages) do
+		for qi, q in ipairs(stage.quests) do
+			total = total + 1
+			local ids = self:QuestIDs(q, s, class, faction)
+			local flagged = self:QuestFlagged(ids) or (q.ids == "CLASS" and self:QuestFlagged(D.foreverClassQuests[s]))
+			local mark, note = "[ ]", ""
+			if prog.done[s][qi] then
+				done = done + 1
+				mark = "[x]"
+				if not flagged then note = "  |cffffa040(the chain says so)|r" end
+			end
+			self:Print(string.format("  %s %s  |cff9d9d9d%s|r%s", mark, self:QuestTitle(q, s, class, faction), table.concat(ids, ", "), note))
+		end
+	end
+	self:Print(string.format("%d of %d turned in. A quest you have finished but see as [ ] has an id this addon does not know: tell its title.", done, total))
 end
 
 function T05:PrintList()
@@ -840,6 +872,8 @@ SlashCmdList["T05CALC"] = function(msg)
 		if T05.UI.frame and T05.UI.frame:IsShown() then T05.UI:Refresh() end
 	elseif cmd == "list" then
 		T05:PrintList()
+	elseif cmd == "quests" then
+		T05:PrintQuests()
 	elseif cmd == "class" then
 		local token = classAliases[rest] or string.upper(rest)
 		if D.sets[token] then
@@ -866,6 +900,7 @@ SlashCmdList["T05CALC"] = function(msg)
 		T05:Print("/t05 - open the window")
 		T05:Print("/t05 total - total cost and amount left to pay, in chat")
 		T05:Print("/t05 list - missing items")
+		T05:Print("/t05 quests - which quests are turned in, as the game reports it")
 		T05:Print("/t05 price - re-read Auctionator prices and check the scan")
 		T05:Print("/t05 class <name> - view another class (warrior, mage, druid...)")
 		T05:Print("/t05 faction alliance or /t05 faction horde")

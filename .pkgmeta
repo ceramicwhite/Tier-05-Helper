@@ -1,0 +1,14 @@
+# How CurseForge's packager builds the zip from a tagged commit (tests/test_packaging.lua keeps this honest).
+# The addon is the repository's root, so: name the zip's folder after the TOC, and leave out the development files.
+# Dotfiles (.github, .gitignore, ...) the packager skips itself; LICENSE, README.md and CHANGELOG.md ship in the zip.
+package-as: T05Calc
+
+# The changelog on the CurseForge file page is written by hand, not built from commit messages.
+manual-changelog:
+  filename: CHANGELOG.md
+  markup-type: markdown
+
+ignore:
+  - scripts
+  - tests
+  - CLAUDE.md

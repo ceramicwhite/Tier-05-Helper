@@ -4,7 +4,7 @@ local ADDON, T05 = ...
 local D = T05.Data
 local CALLER = "T05Calc"
 
-T05.version = "0.0.1"
+T05.version = "0.1.0"
 
 ---------------------------------------------------------------------------
 -- API compatibility (Classic Era / SoD / Hardcore / Anniversary)
@@ -89,6 +89,12 @@ function T05:ItemName(id)
 	return (info and info.n) or ("Item " .. id), nil
 end
 
+-- 0 poor ... 5 legendary once the game has told us about the item, else nil
+function T05:ItemQuality(id)
+	local ok, q = pcall(function() return (select(3, API.GetItemInfo(id))) end)
+	if ok and type(q) == "number" then return q end
+end
+
 function T05:ItemIcon(id)
 	local icon = safe(API.GetItemIcon, id)
 	return icon or 134400 -- question mark
@@ -104,6 +110,13 @@ function T05:TrackedItems()
 	end
 	self._tracked = t
 	return t
+end
+
+-- "BoE", "BoP", "BoU" or "Quest" once the game has told us about the item (the 14th value of GetItemInfo), else nil.
+local BIND = { [1] = "BoP", [2] = "BoE", [3] = "BoU", [4] = "Quest" }
+function T05:BindType(id)
+	local ok, bind = pcall(function() return (select(14, API.GetItemInfo(id))) end)
+	if ok then return BIND[bind] end
 end
 
 function T05:SnapshotBank()
@@ -149,23 +162,71 @@ function T05:BrazierPrice()
 	return floor(D.BRAZIER_BASE * (1 - disc) + 0.5)
 end
 
--- Returns unit price (copper), source ("Auctionator", "TSM"), scan age (days)
+T05.SRC_AUCTIONATOR, T05.SRC_AHTG, T05.SRC_TSM = "Auctionator", "Auction House To Go", "TSM"
+
+local function isPrice(p) return type(p) == "number" and p > 0 end
+local function asAge(a) return (type(a) == "number") and a or nil end
+
+-- Auctionator by item id. (Gear is saved under "g:<id>:<item level>" only from item level 168 up, and "gr:..." only for random-suffix
+-- items; the Tier 0 pieces are neither, so they are saved under their plain id like everything else.)
+function T05:AuctionatorPrice(id)
+	local v1 = Auctionator.API.v1
+	local ok, p = pcall(v1.GetAuctionPriceByItemID, CALLER, id)
+	if not ok then self.lastAtrError = tostring(p); return nil end
+	if isPrice(p) then return p, asAge(safe(v1.GetAuctionAgeByItemID, CALLER, id)) end
+end
+
+-- Auction House To Go (optional): the prices block it saves, "last|day,low,high,qty;..." under Auctionator's own keys
+-- (its docs/export-contract.md). It is written when the player logs out or reloads, so it is the fallback, never the first choice.
+local function packedPrice(text)
+	if type(text) ~= "string" then return nil end
+	local last, days = text:match("^(%d*)|(.*)$")
+	if not last then return nil end
+	local day, low
+	for d, l in days:gmatch("(%d+),(%d+),%d+") do day, low = tonumber(d), tonumber(l) end
+	local price = tonumber(last)
+	if not isPrice(price) then price = low end
+	if isPrice(price) then return price, day end
+end
+
+-- The block is one account's last logout: whatever character logged out last, on whichever auction house it used. Only the
+-- block of this realm and this faction is a price for this player.
+local function sameMarket(export)
+	if type(export.faction) == "string" and UnitFactionGroup and export.faction ~= UnitFactionGroup("player") then return false end
+	if type(export.realm) == "string" then
+		local mine = (Auctionator and Auctionator.State and Auctionator.State.CurrentRealm) or (GetRealmName and GetRealmName())
+		if mine and export.realm ~= mine then return false end
+	end
+	return true
+end
+
+function T05:AHTGPrice(id)
+	local export = type(AHTG_DB) == "table" and AHTG_DB.export
+	local market = type(export) == "table" and export.market
+	if type(market) ~= "table" or not sameMarket(export) then return nil end
+	local price, day = packedPrice(market[tostring(id)])
+	if not price then return nil end
+	local age
+	if day and type(export.today) == "number" and type(export.generatedAt) == "number" and time then
+		age = math.max(0, export.today + floor((time() - export.generatedAt) / 86400) - day)
+	end
+	return price, age
+end
+
+-- Returns unit price (copper), source (T05.SRC_*), scan age (days, when known)
 function T05:AHPrice(id)
 	if self:HasAuctionator() then
-		local v1 = Auctionator.API.v1
-		local ok, p = pcall(v1.GetAuctionPriceByItemID, CALLER, id)
-		if not ok then self.lastAtrError = tostring(p); p = nil end
-		if type(p) == "number" and p > 0 then
-			local age = safe(v1.GetAuctionAgeByItemID, CALLER, id)
-			return p, "Auctionator", (type(age) == "number") and age or nil
-		end
+		local p, age = self:AuctionatorPrice(id)
+		if p then return p, T05.SRC_AUCTIONATOR, age end
 	end
+	local p, age = self:AHTGPrice(id)
+	if p then return p, T05.SRC_AHTG, age end
 	if self:HasTSM() then
 		local p = safe(TSM_API.GetCustomPriceValue, "dbminbuyout", "i:" .. id)
 		if not (type(p) == "number" and p > 0) then
 			p = safe(TSM_API.GetCustomPriceValue, "dbmarket", "i:" .. id)
 		end
-		if type(p) == "number" and p > 0 then return p, "TSM" end
+		if isPrice(p) then return p, T05.SRC_TSM end
 	end
 	return nil
 end
@@ -352,7 +413,7 @@ function T05:Compute(class, faction, opts)
 
 	local res = { class = class, faction = faction, own = own, prog = prog,
 		questGold = 0, vendorGold = 0, ahBuy = 0, ahBest = 0, unpriced = 0, oldestAge = nil,
-		items = {}, t0 = {} }
+		t0Gold = 0, t0Unpriced = 0, items = {}, t0 = {}, stages = {} }
 
 	for s, stage in ipairs(D.stages) do
 		for qi, q in ipairs(stage.quests) do
@@ -364,8 +425,23 @@ function T05:Compute(class, faction, opts)
 				if q.ids == "CLASS" and q.t0 then
 					for _, slot in ipairs(q.t0) do
 						local t0id, t05id = set[slot][1], set[slot][2]
-						res.t0[#res.t0 + 1] = { slot = slot, stage = s, t0 = t0id, t05 = t05id,
-							have = opts.useInv and self:HasItem(t0id) or false }
+						local p = { slot = slot, stage = s, t0 = t0id, t05 = t05id,
+							have = opts.useInv and self:HasItem(t0id) or false, bind = self:BindType(t0id) }
+						p.boe = (p.bind == "BoE")
+						-- A Bind on Pickup piece cannot be on the AH. Anything else gets the price it has there, if any.
+						if p.bind ~= "BoP" then p.price, p.priceSrc, p.age = self:AHPrice(t0id) end
+						if p.price and p.age and (not res.oldestAge or p.age > res.oldestAge) then res.oldestAge = p.age end
+						if not p.have then
+							if p.price then
+								if opts.buyT0 then
+									p.cost = p.price
+									res.t0Gold = res.t0Gold + p.price
+								end
+							elseif p.bind ~= "BoP" then
+								res.t0Unpriced = res.t0Unpriced + 1
+							end
+						end
+						res.t0[#res.t0 + 1] = p
 					end
 				end
 				-- Duke materials: only while "Three Kings of Flame" is not turned in
@@ -427,17 +503,57 @@ function T05:Compute(class, faction, opts)
 		return a.order < b.order
 	end)
 
+	-- what each stage costs: its quests' gold, the items it asks for (all of them, whatever you own) and its T0 pieces
+	local byId = {}
+	for _, e in ipairs(res.items) do byId[e.id] = e end
+	-- cost of qty of an item, and whether it has no price (so the cost is a floor, not the cost)
+	local function itemCost(id, qty)
+		local e = byId[id]
+		if not e then return 0 end
+		if e.src == "vendor" then return (e.unit or 0) * qty end
+		if e.src == "ah" then
+			if e.best then return e.best * qty end
+			return 0, true
+		end
+		return 0
+	end
+	for s, stage in ipairs(D.stages) do
+		local st = { cost = 0, quests = #stage.quests, done = 0, unpriced = 0 }
+		local function count(cost, unpriced)
+			st.cost = st.cost + cost
+			if unpriced then st.unpriced = st.unpriced + 1 end
+		end
+		for qi, q in ipairs(stage.quests) do
+			if prog.done[s][qi] then
+				st.done = st.done + 1
+			else
+				st.cost = st.cost + (q.gold or 0)
+				for _, it in ipairs(q.items or {}) do count(itemCost(self:ResolveItem(it[1], faction), it[2])) end
+				if opts.duke and D.hasDuke and s == D.dukeStage and q.name == "Three Kings of Flame" then
+					for _, it in ipairs(D.dukeExtras) do count(itemCost(it[1], it[2])) end
+				end
+			end
+		end
+		res.stages[s] = st
+	end
+	for _, p in ipairs(res.t0) do
+		local st = res.stages[p.stage]
+		if p.cost then st.cost = st.cost + p.cost end
+		if opts.buyT0 and not p.have and not p.price and p.bind ~= "BoP" then st.unpriced = st.unpriced + 1 end
+	end
+
 	res.fixedGold = res.questGold + res.vendorGold
-	res.totalBest = res.fixedGold + res.ahBest
-	res.totalBuy = res.fixedGold + res.ahBuy
+	res.totalBest = res.fixedGold + res.ahBest + res.t0Gold
+	res.totalBuy = res.fixedGold + res.ahBuy + res.t0Gold
 	return res
 end
 
 -- Full report: what's left (per options) + total cost from scratch
 function T05:Report(class, faction)
 	local db = T05CalcDB
-	local remaining = self:Compute(class, faction, { useInv = db.useInv, useProgress = true, duke = db.duke, ahOnly = db.ahOnly })
-	local scratch = self:Compute(class, faction, { useInv = false, useProgress = false, duke = db.duke, ahOnly = db.ahOnly })
+	local buyT0 = db.buyT0 ~= false             -- on unless turned off
+	local remaining = self:Compute(class, faction, { useInv = db.useInv, useProgress = true, duke = db.duke, ahOnly = db.ahOnly, buyT0 = buyT0 })
+	local scratch = self:Compute(class, faction, { useInv = false, useProgress = false, duke = db.duke, ahOnly = db.ahOnly, buyT0 = buyT0 })
 	return remaining, scratch
 end
 
@@ -461,12 +577,16 @@ function T05:PrintSummary()
 	local r, z = self:Report(class, faction)
 	self:Print(string.format("|c%s%s|r - %s (%s)", self:ClassColor(class), D.sets[class].t05,
 		self:ClassName(class), faction == "H" and "Horde" or "Alliance"))
+	local function t0part(res) return res.t0Gold > 0 and (", T0 pieces " .. self:Money(res.t0Gold)) or "" end
 	self:Print("Total cost from scratch: " .. self:Money(z.totalBest)
 		.. "  (quest gold " .. self:Money(z.questGold) .. ", vendor " .. self:Money(z.vendorGold)
-		.. ", AH " .. self:Money(z.ahBest) .. ")")
+		.. ", AH " .. self:Money(z.ahBest) .. t0part(z) .. ")")
 	self:Print("Left to pay: " .. self:Money(r.totalBest)
 		.. "  (quests " .. self:Money(r.questGold) .. ", vendor " .. self:Money(r.vendorGold)
-		.. ", AH " .. self:Money(r.ahBest) .. ")")
+		.. ", AH " .. self:Money(r.ahBest) .. t0part(r) .. ")")
+	if r.t0Unpriced > 0 and T05CalcDB.buyT0 ~= false then
+		self:Print(string.format("%d T0 piece(s) to find without an AH price: Bind on Pickup drops, or none on the AH at the last scan.", r.t0Unpriced))
+	end
 	if r.unpriced > 0 or z.unpriced > 0 then
 		self:Print(string.format("|cffff8800%d item(s) without a price|r: run an Auctionator scan at the auction house.",
 			max(r.unpriced, z.unpriced)))
@@ -493,6 +613,16 @@ function T05:PrintList()
 			self:Print(string.format("  %dx %s (%d/%d)%s%s", e.missing, name, e.have, e.need, price, detail))
 		end
 	end
+	local any
+	for _, p in ipairs(r.t0) do
+		if not p.have then
+			if not any then self:Print("T0 pieces to turn in:"); any = true end
+			local _, link = self:ItemName(p.t0)
+			local note = p.price and (" - " .. self:Money(p.price) .. " on the AH")
+				or (p.bind == "BoP" and " - Bind on Pickup" or " - not on the AH")
+			self:Print("  " .. (link or self:ItemName(p.t0)) .. note)
+		end
+	end
 end
 
 ---------------------------------------------------------------------------
@@ -514,37 +644,52 @@ local function addonVersion(name)
 	return safe(f, name, "Version")
 end
 
+-- How many of the viewed class's T0 pieces have a price, from any source. A Bind on Pickup piece is never counted: nobody can sell it.
+function T05:PrintT0PriceCheck()
+	local class = self.viewClass or self:PlayerClass()
+	local sellable, priced, bound = 0, 0, 0
+	for _, slot in ipairs(D.slotOrder) do
+		local id = D.sets[class][slot][1]
+		if self:BindType(id) == "BoP" then
+			bound = bound + 1
+		else
+			sellable = sellable + 1
+			if self:AHPrice(id) then priced = priced + 1 end
+		end
+	end
+	self:Print(string.format("%d/%d of the T0 pieces for %s that can be bought have a price (%d Bind on Pickup).", priced, sellable,
+		self:ClassName(class), bound))
+end
+
 function T05:PriceDebug()
 	if not Auctionator then
 		self:Print("|cffff4444Auctionator is not loaded.|r Check that it is enabled in the addon list (Forever version).")
+		self:PrintT0PriceCheck()
 		return
 	end
 	self:Print("Auctionator loaded, version " .. tostring(addonVersion("Auctionator") or "?"))
 	if not self:HasAuctionator() then
 		self:Print("|cffff4444Auctionator.API.v1.GetAuctionPriceByItemID not found|r: update Auctionator.")
+		self:PrintT0PriceCheck()
 		return
 	end
 	self:Print("End-of-scan callback: " .. (self.atrHooked and "|cff40ff40active|r" or "|cffffa040unavailable|r (prices re-read when the AH closes)"))
-	local v1, total, priced = Auctionator.API.v1, 0, 0
+	local total, priced = 0, 0
 	for id, info in pairs(D.items) do
 		if info.src == "ah" then
 			total = total + 1
-			local ok, p = pcall(v1.GetAuctionPriceByItemID, CALLER, id)
-			if ok and type(p) == "number" and p > 0 then priced = priced + 1 end
+			if self:AHPrice(id) then priced = priced + 1 end
 		end
 	end
 	for _, id in ipairs({ 14344, 20520, 12810, 11371, 14342, 13512, 13468 }) do
-		local ok, p = pcall(v1.GetAuctionPriceByItemID, CALLER, id)
-		local age = safe(v1.GetAuctionAgeByItemID, CALLER, id)
+		local p, src, age = self:AHPrice(id)
 		local _, link = self:ItemName(id)
-		local txt
-		if not ok then txt = "|cffff4444error: " .. tostring(p) .. "|r"
-		elseif type(p) == "number" and p > 0 then
-			txt = self:Money(p) .. (type(age) == "number" and string.format(" (scanned %d day(s) ago)", age) or "")
-		else txt = "|cffffa040no price|r" end
+		local txt = p and (self:Money(p) .. " (" .. src .. (age and string.format(", %d day(s) old", age) or "") .. ")")
+			or "|cffffa040no price|r"
 		self:Print(string.format("  %s (%d): %s", link or self:ItemName(id), id, txt))
 	end
-	self:Print(string.format("%d/%d AH items have an Auctionator price.", priced, total))
+	self:Print(string.format("%d/%d AH items have a price.", priced, total))
+	self:PrintT0PriceCheck()
 	if self.lastAtrError then self:Print("|cffff4444Last Auctionator error:|r " .. self.lastAtrError) end
 	if priced == 0 then
 		self:Print("Run a full scan in the Auctionator tab at the AH, close the AH, then type /t05 price.")
@@ -619,7 +764,8 @@ ev:SetScript("OnEvent", function(_, event, arg1)
 		if db.useInv == nil then db.useInv = true end
 		if db.duke == nil then db.duke = false end
 		if db.ahOnly == nil then db.ahOnly = false end
-		db.tab = db.tab or "summary"
+		if db.buyT0 == nil then db.buyT0 = true end
+		db.tab = db.tab or "overview"
 		T05CalcCharDB = T05CalcCharDB or {}
 		T05CalcCharDB.bank = T05CalcCharDB.bank or {}
 		T05CalcCharDB.vendorPrices = T05CalcCharDB.vendorPrices or {}
@@ -703,6 +849,15 @@ SlashCmdList["T05CALC"] = function(msg)
 		else
 			T05:Print("Unknown class. Example: /t05 class druid")
 		end
+	elseif cmd == "scale" then
+		local v = tonumber(rest)
+		if v and v >= 0.5 and v <= 1.5 then
+			T05CalcDB.scale = v
+			if T05.UI.frame then T05.UI:ApplyScale() end
+			T05:Print("Window scale: " .. v)
+		else
+			T05:Print("Usage: /t05 scale 0.8   (between 0.5 and 1.5; now " .. (T05CalcDB.scale or 1) .. ")")
+		end
 	elseif cmd == "faction" then
 		T05.viewFaction = (rest:sub(1, 1) == "h") and "H" or "A"
 		T05:Print("Showing faction: " .. (T05.viewFaction == "H" and "Horde" or "Alliance"))
@@ -714,5 +869,6 @@ SlashCmdList["T05CALC"] = function(msg)
 		T05:Print("/t05 price - re-read Auctionator prices and check the scan")
 		T05:Print("/t05 class <name> - view another class (warrior, mage, druid...)")
 		T05:Print("/t05 faction alliance or /t05 faction horde")
+		T05:Print("/t05 scale <0.5-1.5> - make the window smaller or larger")
 	end
 end

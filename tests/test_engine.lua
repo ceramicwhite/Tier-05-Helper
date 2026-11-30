@@ -6,8 +6,9 @@ local test = H.test
 
 local G = 10000 -- one gold, in copper
 
--- opts.prices: item id -> copper (the Auctionator stub); opts.owned: item id -> count; opts.standing: reputation reaction;
--- opts.classic: load as a Classic Era client, where the Duke of Cynders still exists, instead of WoW Forever.
+-- opts.prices: item id -> copper (the Auctionator stub); opts.ahtg: the AHTG_DB global of Auction House To Go; opts.faction: the
+-- player's faction group; opts.bind: item id -> bind type (1 BoP, 2 BoE); opts.owned: item id -> count; opts.standing: reputation
+-- reaction; opts.tsm: item id -> copper from TradeSkillMaster; opts.classic: load as a Classic Era client, where the Duke of Cynders still exists, instead of WoW Forever.
 local function load(opts)
   opts = opts or {}
   local env = setmetatable({
@@ -15,10 +16,21 @@ local function load(opts)
     SlashCmdList = {},
     DEFAULT_CHAT_FRAME = { AddMessage = function() end },
     UnitClass = function() return "Druid", "DRUID" end,
-    UnitFactionGroup = function() return "Alliance" end,
+    UnitFactionGroup = function() return opts.faction or "Alliance" end,
     GetFactionInfoByID = function() return "Argent Dawn", nil, opts.standing or 6 end,
     GetItemCount = function(id) return (opts.owned or {})[id] or 0 end,
     GetBuildInfo = function() return opts.classic and "1.15.9" or "1.60.1", "0", "0", opts.classic and 11509 or 16001 end,
+    -- name, link, quality, item level, min level, type, subtype, stack, equip slot, icon, sell price, class, subclass, bind type
+    GetItemInfo = function(id)
+      local bind = (opts.bind or {})[id]
+      if bind == nil then return nil end
+      return "Item " .. id, "|cff0070dd|Hitem:" .. id .. "|h[Item " .. id .. "]|h|r", 3, 60, 0, "Armor", "Cloth", 1, "", 134400, 0, 4, 1, bind
+    end,
+    time = function() return 1577836800 + 5010 * 86400 end, -- 2020-01-01 plus 5010 days: Auctionator's day 5010
+    AHTG_DB = opts.ahtg,
+    TSM_API = opts.tsm and { GetCustomPriceValue = function(source, key)
+      if source == "dbminbuyout" then return opts.tsm[tonumber(key:match("^i:(%d+)$"))] end
+    end } or nil,
   }, { __index = _G })
   if opts.prices then
     env.Auctionator = { API = { v1 = {
@@ -164,4 +176,195 @@ end)
 test("Forever has no Duke of Cynders, and a Classic client still does", function()
   H.falsy(load().Data.hasDuke)
   H.truthy(load({ classic = true }).Data.hasDuke)
+end)
+
+---------------------------------------------------------------------------
+-- Prices of gear (the Tier 0 pieces), and where else a price can come from
+---------------------------------------------------------------------------
+local function piece(T05, slot) return T05.Data.sets.DRUID[slot][1] end -- a Tier 0 piece of the Druid set
+
+local function t0row(res, id)
+  for _, p in ipairs(res.t0) do if p.t0 == id then return p end end
+end
+
+test("a Tier 0 piece is priced from Auctionator by its id, with the age of the scan", function()
+  local head = piece(load(), "HEAD")
+  local price, source, age = load({ prices = { [head] = 450 * G } }):AHPrice(head)
+  H.eq(price, 450 * G)
+  H.eq(source, "Auctionator")
+  H.eq(age, 2)
+end)
+
+-- Auction House To Go's block, as the game would hold it: today is day 5000 in it, and day 5010 now
+local function ahtgBlock(market, extra)
+  local block = { export = { today = 5000, generatedAt = 1577836800 + 5000 * 86400, market = market } }
+  for k, v in pairs(extra or {}) do block.export[k] = v end
+  return block
+end
+
+test("Auction House To Go's saved prices are the second source, with their age", function()
+  local head = piece(load(), "HEAD")
+  local T05 = load({ ahtg = ahtgBlock({
+    [tostring(head)] = "480000|4990,470000,500000,3;5000,480000,520000,",
+    ["16006"] = "|4999,7000,9000,2",
+  }) })
+  local price, source, age = T05:AHPrice(head)
+  H.eq(price, 480000)
+  H.eq(source, "Auction House To Go")
+  H.eq(age, 10, "the block was written on day 5000 and it is day 5010 now")
+  price, source = T05:AHPrice(16006)
+  H.eq(price, 7000, "no 'last' price: the newest day's low")
+  H.eq(source, "Auction House To Go")
+end)
+
+test("a 'last' price of zero falls back to the newest day's low instead of hiding the item", function()
+  local head = piece(load(), "HEAD")
+  H.eq((load({ ahtg = ahtgBlock({ [tostring(head)] = "0|5000,700,900,1" }) }):AHPrice(head)), 700)
+end)
+
+test("Auctionator comes before Auction House To Go, and bad saved data is ignored", function()
+  local head = piece(load(), "HEAD")
+  local good = ahtgBlock({ [tostring(head)] = "480000|5000,470000,500000," })
+  H.eq((load({ prices = { [head] = 100 * G }, ahtg = good }):AHPrice(head)), 100 * G)
+  for _, junk in ipairs({ "text", { export = "text" }, { export = { market = "text" } },
+      ahtgBlock({ [tostring(head)] = 42 }), ahtgBlock({ [tostring(head)] = "no pipe here" }), ahtgBlock({ ["x"] = "1|2,3,4" }) }) do
+    H.eq(load({ ahtg = junk }):AHPrice(head), nil)
+  end
+end)
+
+test("Auction House To Go's prices are used only when they are this faction's and this realm's", function()
+  local head = piece(load(), "HEAD")
+  local market = { [tostring(head)] = "480000|5000,470000,500000," }
+  H.eq((load({ ahtg = ahtgBlock(market, { faction = "Alliance" }) }):AHPrice(head)), 480000)
+  H.eq(load({ ahtg = ahtgBlock(market, { faction = "Horde" }) }):AHPrice(head), nil, "another faction's auction house")
+  H.eq(load({ ahtg = ahtgBlock(market, { faction = "Horde" }), faction = "Horde" }):AHPrice(head), 480000)
+  local T05, env = load({ ahtg = ahtgBlock(market, { realm = "PvP" }) })
+  env.GetRealmName = function() return "PvE" end
+  H.eq(T05:AHPrice(head), nil, "another realm's")
+  env.GetRealmName = function() return "PvP" end
+  H.eq((T05:AHPrice(head)), 480000)
+end)
+
+test("a Bind on Equip Tier 0 piece shows its AH price and is counted when T0 is bought on the AH", function()
+  local base = load()
+  local head, chest = piece(base, "HEAD"), piece(base, "CHEST")
+  local T05 = load({ prices = { [head] = 200 * G, [chest] = 900 * G }, bind = { [head] = 2, [chest] = 1 } })
+  local res = T05:Compute("DRUID", "A", { useInv = false, useProgress = false, ahOnly = true, buyT0 = true })
+  local h = t0row(res, head)
+  H.truthy(h.boe, "BoE")
+  H.eq(h.bind, "BoE")
+  H.eq(h.price, 200 * G)
+  H.eq(h.priceSrc, "Auctionator")
+  H.eq(h.cost, 200 * G)
+  H.eq(res.t0Gold, 200 * G)
+  H.eq(res.totalBest, res.questGold + res.vendorGold + res.ahBest + 200 * G)
+  H.eq(res.totalBuy, res.questGold + res.vendorGold + res.ahBuy + 200 * G)
+end)
+
+test("a Bind on Pickup piece is never priced, even if the database holds a price for it", function()
+  local base = load()
+  local chest = piece(base, "CHEST")
+  local T05 = load({ prices = { [chest] = 900 * G }, bind = { [chest] = 1 } })
+  local c = t0row(T05:Compute("DRUID", "A", { useInv = false, useProgress = false, buyT0 = true }), chest)
+  H.eq(c.bind, "BoP")
+  H.falsy(c.boe, "not Bind on Equip")
+  H.falsy(c.price, "no price on a piece nobody can sell")
+  H.falsy(c.cost)
+end)
+
+test("a piece whose bind type the game has not told us yet is not called Bind on Equip, and is priced if it is listed", function()
+  local head = piece(load(), "HEAD")
+  local T05 = load({ prices = { [head] = 200 * G } })       -- no bind info at all: the item is not cached
+  local h = t0row(T05:Compute("DRUID", "A", { useInv = false, useProgress = false, buyT0 = true }), head)
+  H.falsy(h.bind)
+  H.falsy(h.boe)
+  H.eq(h.price, 200 * G)
+end)
+
+test("T0 pieces left out of the total when buying them on the AH is off, but their prices are still shown", function()
+  local base = load()
+  local head = piece(base, "HEAD")
+  local T05 = load({ prices = { [head] = 200 * G }, bind = { [head] = 2 } })
+  local res = T05:Compute("DRUID", "A", { useInv = false, useProgress = false, ahOnly = true, buyT0 = false })
+  H.eq(res.t0Gold, 0)
+  H.eq(t0row(res, head).price, 200 * G)
+  H.falsy(t0row(res, head).cost)
+  H.eq(res.totalBest, res.questGold + res.vendorGold + res.ahBest)
+end)
+
+test("an owned T0 piece costs nothing, and pieces nobody lists are counted as unpriced", function()
+  local base = load()
+  local head, chest = piece(base, "HEAD"), piece(base, "CHEST")
+  local T05 = load({ prices = { [head] = 200 * G }, bind = { [head] = 2, [chest] = 1 }, owned = { [head] = 1 } })
+  local res = T05:Compute("DRUID", "A", { useInv = true, useProgress = false, ahOnly = true, buyT0 = true })
+  H.truthy(t0row(res, head).have)
+  H.eq(res.t0Gold, 0, "already owned")
+  -- eight pieces: one owned, one Bind on Pickup, six whose bind type the game has not told us and that nobody lists
+  H.eq(res.t0Unpriced, 6)
+end)
+
+test("the stages' prices add up to the total, and each stage counts its quests", function()
+  local base = load()
+  local head = piece(base, "HEAD")
+  local prices = allAtPrice(base, 1000)
+  prices[head] = 200 * G
+  local T05 = load({ prices = prices, bind = { [head] = 2 } })
+  local res = T05:Compute("DRUID", "A", { useInv = false, useProgress = false, ahOnly = true, buyT0 = true })
+  local sum, quests = 0, 0
+  for s, st in ipairs(res.stages) do sum = sum + st.cost; quests = quests + st.quests; H.eq(st.done, 0, "stage " .. s) end
+  H.eq(#res.stages, 4)
+  H.eq(quests, 29)
+  H.eq(sum, res.totalBest)
+  H.truthy(res.stages[4].cost > res.stages[1].cost, "the last stage costs the most, with the helm and chest")
+end)
+
+test("the report counts T0 pieces on the AH unless the option is turned off", function()
+  local base = load()
+  local head = piece(base, "HEAD")
+  local T05, env = load({ prices = { [head] = 200 * G }, bind = { [head] = 2 } })
+  env.T05CalcDB = { useInv = false, ahOnly = true }                      -- buyT0 never set: on
+  H.eq(select(2, T05:Report("DRUID", "A")).t0Gold, 200 * G)
+  env.T05CalcDB = { useInv = false, ahOnly = true, buyT0 = false }
+  H.eq(select(2, T05:Report("DRUID", "A")).t0Gold, 0)
+end)
+
+test("a stage with an item nobody has priced says so: its cost is a floor, not the cost", function()
+  local T05 = load({ prices = {} })                       -- Auctionator is there, and has no prices at all
+  local res = T05:Compute("DRUID", "A", { useInv = false, useProgress = false, ahOnly = true, buyT0 = false })
+  H.eq(res.stages[1].unpriced, 0, "stage 1 asks only for loot")
+  H.truthy(res.stages[2].unpriced > 0 and res.stages[3].unpriced > 0, "stages 2 and 3 ask for AH items")
+  local priced = load({ prices = allAtPrice(T05, 1000) })
+  res = priced:Compute("DRUID", "A", { useInv = false, useProgress = false, ahOnly = true, buyT0 = false })
+  for s, st in ipairs(res.stages) do H.eq(st.unpriced, 0, "stage " .. s .. " once everything has a price") end
+end)
+
+test("T0 pieces nobody lists count against a stage only when they are being bought", function()
+  local T05 = load({ prices = allAtPrice(load(), 1000) })
+  local on = T05:Compute("DRUID", "A", { useInv = false, useProgress = false, ahOnly = true, buyT0 = true })
+  local off = T05:Compute("DRUID", "A", { useInv = false, useProgress = false, ahOnly = true, buyT0 = false })
+  H.eq(on.stages[1].unpriced, 1, "the bracers, with no bind type and no price")
+  H.eq(off.stages[1].unpriced, 0)
+end)
+
+test("TradeSkillMaster prices what nothing else does, and comes after Auction House To Go", function()
+  local head = piece(load(), "HEAD")
+  local tsm = { [head] = 333 * G }
+  local price, source = load({ tsm = tsm }):AHPrice(head)
+  H.eq(price, 333 * G)
+  H.eq(source, "TSM")
+  local block = ahtgBlock({ [tostring(head)] = "480000|5000,470000,500000," })
+  price, source = load({ tsm = tsm, ahtg = block }):AHPrice(head)
+  H.eq(price, 480000, "Auction House To Go before TradeSkillMaster")
+  H.eq(source, "Auction House To Go")
+  price, source = load({ tsm = tsm, ahtg = block, prices = { [head] = 100 * G } }):AHPrice(head)
+  H.eq(price, 100 * G, "Auctionator before both")
+  H.eq(source, "Auctionator")
+end)
+
+test("the oldest scan counts the T0 pieces' prices too", function()
+  local head = piece(load(), "HEAD")
+  local T05 = load({ ahtg = ahtgBlock({ [tostring(head)] = "480000|4990,470000,500000," }), bind = { [head] = 2 } })
+  local res = T05:Compute("DRUID", "A", { useInv = false, useProgress = false, buyT0 = true })
+  H.eq(t0row(res, head).age, 20, "last seen on day 4990, and it is day 5010")
+  H.eq(res.oldestAge, 20)
 end)

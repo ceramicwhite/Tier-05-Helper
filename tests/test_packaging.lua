@@ -69,3 +69,27 @@ test("the changelog CurseForge shows is written by hand, and covers this version
   local version = H.toc().Version
   H.truthy(log:find("\n## " .. version:gsub("%p", "%%%0") .. "\n"), "a '## " .. version .. "' entry in the changelog")
 end)
+
+test("the pictures the README and the CurseForge description point to are in the repository", function()
+  local function exists(path)
+    local f = io.open(H.root .. "/" .. path, "rb")
+    if f then f:close() end
+    return f ~= nil
+  end
+  local readme = H.readAll(H.root .. "/README.md")
+  local count = 0
+  for path in readme:gmatch("%]%((docs/screenshots/[^%)]+)%)") do
+    count = count + 1
+    H.truthy(exists(path), "README.md shows " .. path)
+  end
+  H.truthy(count >= 4, "the README shows the four tabs (" .. count .. ")")
+  local page = H.readAll(H.root .. "/descriptions.md")
+  H.truthy(page, "descriptions.md, the CurseForge page")
+  count = 0
+  for path in page:gmatch("%]%(https://raw%.githubusercontent%.com/[^/]+/Tier%-05%-Helper/main/(docs/screenshots/[^%)]+)%)") do
+    count = count + 1
+    H.truthy(exists(path), "descriptions.md shows " .. path)
+  end
+  H.truthy(count >= 4, "the CurseForge page shows the four tabs (" .. count .. ")")
+  H.falsy(page:find("](docs/", 1, true), "its pictures are absolute links, because CurseForge cannot read the repository's files")
+end)

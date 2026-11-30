@@ -10,6 +10,8 @@ manual-changelog:
 
 ignore:
   - branding
+  - docs
+  - descriptions.md
   - scripts
   - tests
   - CLAUDE.md

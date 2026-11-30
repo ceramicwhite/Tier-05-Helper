@@ -12,7 +12,7 @@ M.CLASS_COLORS = {
 }
 
 -- The globals the addon is allowed to create. Anything else it writes is a typo that would leak into the game's namespace.
-M.ALLOWED = { T05CalcDB = true, T05CalcCharDB = true, T05Calc_OnAddonCompartmentClick = true, SLASH_T05CALC1 = true, SLASH_T05CALC2 = true,
+M.ALLOWED = { T05CalcMinimapButton = true, T05CalcDB = true, T05CalcCharDB = true, T05Calc_OnAddonCompartmentClick = true, SLASH_T05CALC1 = true, SLASH_T05CALC2 = true,
   T05FontBody = true, T05FontSmall = true, T05FontSection = true, T05FontTitle = true, T05FontHero = true, T05FontNum = true,
   T05FontNumBig = true, T05CalcFrame = true }
 
@@ -26,7 +26,8 @@ end
 
 -- opts: class ("DRUID"), faction ("Alliance"), prices (item id -> copper), bind (item id -> 1 BoP / 2 BoE), owned (id -> count),
 -- done (set of quest ids flagged as turned in), forever (default true), saved (T05CalcDB to start from), noAuctionator, ahtg,
--- tsm (id -> copper), uncached (the game has not loaded any item yet), standing (reputation reaction)
+-- tsm (id -> copper), uncached (the game has not loaded any item yet), standing (reputation reaction), log (quest id -> "active"/"ready"),
+-- tomtom (a table that collects the /way lines TomTom is handed), libs (library name -> library, for LibStub)
 function M.boot(opts)
   opts = opts or {}
   local class = opts.class or "DRUID"
@@ -64,7 +65,13 @@ function M.boot(opts)
     local name = (opts.names or {})[id] or ("Item " .. id)
     return name, "|cff0070dd|Hitem:" .. id .. "|h[" .. name .. "]|h|r", quality, 60, 0, "Armor", "Cloth", 1, "", 130000 + id, 0, 4, 1, bind or 0
   end
-  env.C_QuestLog = { IsQuestFlaggedCompleted = function(id) return (opts.done or {})[id] and true or false end }
+  env.C_QuestLog = {
+    IsQuestFlaggedCompleted = function(id) return (opts.done or {})[id] and true or false end,
+    -- opts.log: quest id -> "active" (in the log) or "ready" (in the log and finished)
+    IsOnQuest = opts.log and function(id) return opts.log[id] ~= nil end or nil,
+    IsComplete = opts.log and function(id) return opts.log[id] == "ready" end or nil,
+  }
+  if opts.tomtom then env.SlashCmdList.TOMTOM_WAY = function(msg) opts.tomtom[#opts.tomtom + 1] = msg end end   -- a table that collects /way lines
   env.GetCoinTextureString = function(c) return c .. "c" end
   if not opts.noAuctionator then
     env.Auctionator = { API = { v1 = {
@@ -75,6 +82,8 @@ function M.boot(opts)
   end
   env.AHTG_DB = opts.ahtg
   env.time = function() return 1577836800 + 5010 * 86400 end
+  -- opts.libs: library name -> the library, for LibStub (LibDataBroker-1.1, LibDBIcon-1.0)
+  if opts.libs then env.LibStub = function(name) return opts.libs[name] end end
   for k, v in pairs(opts.env or {}) do env[k] = v end
   setmetatable(env, { __index = _G, __newindex = rawset })
 

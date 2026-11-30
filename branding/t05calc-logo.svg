@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <!-- T0.5 Calc: a gold coin (what it costs) with an upgrade chevron on it, inside a ring that is half full (Tier 0.5).
+       Ink-blue and gold are the colors of the addon's window. -->
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#1e2739"/><stop offset="1" stop-color="#080b11"/>
+    </linearGradient>
+    <linearGradient id="rim" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#fff0a8"/><stop offset="0.5" stop-color="#ffd24d"/><stop offset="1" stop-color="#a8780c"/>
+    </linearGradient>
+    <radialGradient id="coin" cx="36%" cy="28%" r="85%">
+      <stop offset="0" stop-color="#fff4b4"/><stop offset="0.42" stop-color="#ffd24d"/><stop offset="1" stop-color="#a06f0a"/>
+    </radialGradient>
+    <filter id="shadow" x="-25%" y="-25%" width="150%" height="160%">
+      <feDropShadow dx="0" dy="12" stdDeviation="11" flood-color="#000" flood-opacity="0.65"/>
+    </filter>
+    <filter id="glow" x="-20%" y="-20%" width="140%" height="140%">
+      <feGaussianBlur stdDeviation="7"/>
+    </filter>
+  </defs>
+  <rect width="512" height="512" fill="url(#bg)"/>
+  <rect x="14" y="14" width="484" height="484" rx="34" fill="none" stroke="url(#rim)" stroke-width="7"/>
+  <rect x="30" y="30" width="452" height="452" rx="22" fill="none" stroke="#ffd24d" stroke-width="1.8" opacity="0.35"/>
+
+  <!-- the ring: its track, and the half that is filled -->
+  <circle cx="256" cy="256" r="190" fill="none" stroke="#2a3447" stroke-width="24"/>
+  <path d="M256 66 A190 190 0 0 1 256 446" fill="none" stroke="#ffd24d" stroke-width="24" stroke-linecap="round" opacity="0.55" filter="url(#glow)"/>
+  <path d="M256 66 A190 190 0 0 1 256 446" fill="none" stroke="url(#rim)" stroke-width="24" stroke-linecap="round"/>
+
+  <!-- the coin -->
+  <g filter="url(#shadow)">
+    <circle cx="256" cy="256" r="148" fill="url(#coin)" stroke="#6d4a06" stroke-width="5"/>
+  </g>
+  <circle cx="256" cy="256" r="120" fill="none" stroke="#a87a0c" stroke-width="7" opacity="0.85"/>
+  <circle cx="256" cy="256" r="130" fill="none" stroke="#fff4b4" stroke-width="2" opacity="0.45"/>
+
+  <!-- the upgrade: two chevrons pointing up -->
+  <g fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M192 262 L256 198 L320 262" stroke="#fff4b4" stroke-width="40" opacity="0.5" transform="translate(0 3)"/>
+    <path d="M192 262 L256 198 L320 262" stroke="#2b1e05" stroke-width="34"/>
+    <path d="M192 336 L256 272 L320 336" stroke="#2b1e05" stroke-width="34"/>
+  </g>
+</svg>

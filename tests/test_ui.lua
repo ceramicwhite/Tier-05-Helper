@@ -38,6 +38,15 @@ end
 
 local function visibleText(env) return table.concat(Boot.texts(env), "\n") end
 
+-- whether a widget is part of the window (the minimap button, for one, is not: it lives on the minimap)
+local function inWindow(win, o)
+  while o do
+    if o == win then return true end
+    o = o.__parent
+  end
+  return false
+end
+
 local function goTab(T05, key)
   T05.UI.tabButtons[key]:Click()
 end
@@ -166,7 +175,7 @@ test("nothing sticks out of the window sideways, on any tab", function()
     T05.UI:Refresh()
     local out = {}
     for _, o in ipairs(env.__all) do
-      if (o.__kind == "FontString" or o.__kind == "Texture") and Stub.visible(o) then
+      if (o.__kind == "FontString" or o.__kind == "Texture") and Stub.visible(o) and inWindow(win, o) then
         local l, _, w = Stub.rect(o)
         if l < wl - 0.5 or l + w > wl + ww + 0.5 then
           out[#out + 1] = key .. ": " .. (o.__text or o.__texture or "texture") .. " " .. l .. "+" .. w
@@ -438,7 +447,7 @@ test("on Classic the fourth switch fits, and nothing sticks out of the window", 
   end
   local wl, _, ww = Stub.rect(T05.UI.frame)
   for _, o in ipairs(env.__all) do
-    if (o.__kind == "FontString" or o.__kind == "Texture") and Stub.visible(o) then
+    if (o.__kind == "FontString" or o.__kind == "Texture") and Stub.visible(o) and inWindow(T05.UI.frame, o) then
       local l, _, w = Stub.rect(o)
       H.truthy(l >= wl - 0.5 and l + w <= wl + ww + 0.5, "outside the window: " .. tostring(o.__text or o.__texture))
     end
@@ -605,4 +614,154 @@ test("/t05 quests lists every quest with what the game says, and flags the ones 
   for i = #chat, 1, -1 do chat[i] = nil end
   env.SlashCmdList.T05CALC("quests")
   H.truthy(table.concat(chat, "\n"):find("your own class", 1, true), "it only reads your own character")
+end)
+
+---------------------------------------------------------------------------
+-- Quest markers, as the game draws them: ! to pick up, ? to hand in
+---------------------------------------------------------------------------
+local function color(fs) return fs.__textColor end
+local function isGold(c) return c and c[1] > 0.9 and c[2] > 0.7 and c[3] < 0.5 end
+local function isGrey(c) return c and math.abs(c[1] - c[3]) < 0.2 and c[1] < 0.75 end
+
+test("the first quest you can take shows a gold !, and a gold ? once it is ready to hand in", function()
+  local T05, env = open()
+  questsTab(T05, env)
+  local row = shownRow(T05, named("An Earnest Proposition"))
+  H.truthy(row.glyph:IsShown(), "a marker")
+  H.eq(row.glyph:GetText(), "!")
+  H.truthy(isGold(color(row.glyph)), "gold")
+  local second = shownRow(T05, named("A Supernatural Device"))
+  H.falsy(second.glyph:IsShown(), "only the first gets the !")
+  H.truthy(second.dot:IsShown(), "the others stay a dot")
+
+  local first = T05.Data.sets.DRUID.quests[1]
+  T05, env = open({ log = { [first.A] = "ready" } })
+  questsTab(T05, env)
+  row = shownRow(T05, named("An Earnest Proposition"))
+  H.eq(row.glyph:GetText(), "?")
+  H.truthy(isGold(color(row.glyph)), "ready to hand in: gold")
+end)
+
+test("a quest you have taken but not finished shows a grey ?, and takes the ! away from the next", function()
+  local first = Boot.boot({}).Data.sets.DRUID.quests[1]
+  local T05, env = open({ log = { [first.A] = "active" } })
+  questsTab(T05, env)
+  local row = shownRow(T05, named("An Earnest Proposition"))
+  H.eq(row.glyph:GetText(), "?")
+  H.truthy(isGrey(color(row.glyph)), "in progress: grey")
+  H.falsy(shownRow(T05, named("A Supernatural Device")).glyph:IsShown(), "nothing else is offered yet")
+end)
+
+test("a quest further on that you have already taken shows its own marker", function()
+  local T05, env = open({ log = { [8921] = "ready" } })      -- The Ectoplasmic Distiller, while stage 1 is not done
+  questsTab(T05, env)
+  H.eq(shownRow(T05, named("An Earnest Proposition")).glyph:GetText(), "!", "the first quest is still offered")
+  local distiller = shownRow(T05, named("The Ectoplasmic Distiller"))
+  H.eq(distiller.glyph:GetText(), "?")
+  H.truthy(isGold(color(distiller.glyph)))
+end)
+
+test("a turned-in quest is checked off, with no ! or ?", function()
+  local first = Boot.boot({}).Data.sets.DRUID.quests[1]
+  local T05, env = open({ done = { [first.A] = true, [first.H] = true } })
+  questsTab(T05, env)
+  shownRow(T05, named("Stage 1")):Click()
+  local row = shownRow(T05, named("An Earnest Proposition"))
+  H.truthy(row.state:IsShown(), "the check mark")
+  H.falsy(row.glyph:IsShown(), "no marker")
+end)
+
+test("the next step on the Overview wears the same marker", function()
+  local T05 = open()
+  H.truthy(T05.UI.ov.next.title:GetText():find("^|c%x%x%x%x%x%x%x%x! "), T05.UI.ov.next.title:GetText())
+  local first = T05.Data.sets.DRUID.quests[1]
+  T05 = open({ log = { [first.A] = "ready" } })
+  H.truthy(T05.UI.ov.next.title:GetText():find("^|c%x%x%x%x%x%x%x%x%? "), T05.UI.ov.next.title:GetText())
+  H.truthy(T05.UI.ov.next.kicker:GetText():find("ready to turn in", 1, true), T05.UI.ov.next.kicker:GetText())
+end)
+
+---------------------------------------------------------------------------
+-- The way button
+---------------------------------------------------------------------------
+test("a quest row has a way button that points TomTom at the quest's NPC", function()
+  local sent = {}
+  local T05, env = open({ tomtom = sent })
+  questsTab(T05, env)
+  local row = shownRow(T05, named("An Earnest Proposition"))
+  H.truthy(row.way:IsShown(), "the button")
+  row.way:Click()
+  H.eq(sent, { "Ironforge 44, 51 Deliana" })
+  local mux = shownRow(T05, named("A Supernatural Device"))
+  mux.way:Click()
+  H.eq(sent[2], "Tanaris 50, 27 Mux Manascrambler")
+  T05.viewFaction = "H"
+  questsTab(T05, env)
+  shownRow(T05, named("An Earnest Proposition")).way:Click()
+  H.eq(sent[3], "Orgrimmar 38, 36 Mokvar", "the Horde's NPC when the Horde is on show")
+end)
+
+test("hovering the way button says where it points", function()
+  local T05, env = open({ tomtom = {} })
+  questsTab(T05, env)
+  local row = shownRow(T05, named("An Earnest Proposition"))
+  Stub.fire(row.way, "OnEnter")
+  local text = Stub.tooltipText(env.GameTooltip)
+  H.truthy(text:find("Deliana", 1, true) and text:find("Ironforge 44, 51", 1, true), text)
+end)
+
+test("an NPC inside a dungeon gets a button too, that says where he is instead of pointing", function()
+  local sent, chat = {}, nil
+  local T05, env, _, c = open({ tomtom = sent })
+  questsTab(T05, env)
+  local row = shownRow(T05, named("Anthion's Old Friend"))      -- Falrin Treeshaper's quest
+  H.truthy(row.way:IsShown())
+  Stub.fire(row.way, "OnEnter")
+  H.truthy(Stub.tooltipText(env.GameTooltip):find("inside Dire Maul", 1, true), Stub.tooltipText(env.GameTooltip))
+  row.way:Click()
+  H.eq(#sent, 0, "TomTom was not asked for a point that does not exist")
+  H.truthy(table.concat(c, "\n"):find("Falrin Treeshaper", 1, true), "the chat says where he is")
+end)
+
+test("a turned-in quest has no way button, but one you are planning does", function()
+  local first = Boot.boot({}).Data.sets.DRUID.quests[1]
+  local T05, env = open({ done = { [first.A] = true, [first.H] = true } })
+  questsTab(T05, env)
+  shownRow(T05, named("Stage 1")):Click()
+  H.falsy(shownRow(T05, named("An Earnest Proposition")).way:IsShown(), "it is done: nobody needs to go there")
+  T05.viewClass = "MAGE"
+  questsTab(T05, env)
+  H.truthy(shownRow(T05, named("An Earnest Proposition")).way:IsShown(), "planning shows every quest's NPC")
+end)
+
+test("the Overview's next step has the same button", function()
+  local sent = {}
+  local T05 = open({ tomtom = sent })
+  local way = T05.UI.ov.next.way
+  H.truthy(way:IsShown())
+  way:Click()
+  H.eq(sent, { "Ironforge 44, 51 Deliana" })
+end)
+
+test("the way button never runs into a row's figures", function()
+  local T05, env = open({ tomtom = {} })
+  for _, key in ipairs({ "quests" }) do
+    env.T05CalcDB.tab = key
+    T05.UI:Refresh()
+    local bad = {}
+    for _, row in ipairs(T05.UI.rows) do
+      if row:IsShown() and row.way:IsShown() then
+        local wl, _, ww = Stub.rect(row.way)
+        for k = 1, 4 do
+          local c = row.c[k]
+          if c:GetText() ~= "" then
+            local cl, _, cw = Stub.rect(c)
+            if wl + ww > cl + cw - c:GetStringWidth() + 0.5 then bad[#bad + 1] = row.name:GetText():sub(1, 40) end
+          end
+        end
+        local rl, _, rw = Stub.rect(row)
+        if wl < rl or wl + ww > rl + rw then bad[#bad + 1] = "outside its row: " .. row.name:GetText():sub(1, 40) end
+      end
+    end
+    H.eq(table.concat(bad, "\n"), "", "buttons that collide")
+  end
 end)

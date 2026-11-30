@@ -44,7 +44,7 @@ test(".pkgmeta leaves out the development files, and keeps everything a player n
   for _, item in ipairs(meta.ignore) do ignored[item] = true end
 
   local _, files = H.toc()
-  local shipped = { ["T05Calc.toc"] = true, ["LICENSE"] = true, ["README.md"] = true, ["CHANGELOG.md"] = true }
+  local shipped = { ["T05Calc.toc"] = true, ["LICENSE"] = true, ["README.md"] = true, ["CHANGELOG.md"] = true, ["Media"] = true }
   for _, rel in ipairs(files) do shipped[rel:match("^[^/]+")] = true end
   for name in pairs(shipped) do H.falsy(ignored[name], name .. " ships, so .pkgmeta must not ignore it") end
 

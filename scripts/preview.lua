@@ -66,7 +66,9 @@ local function scenarios()
     owned[d.HANDS[1]] = 1
     owned[21928] = 9
     flagQuests(D, "DRUID", "A", 1, done)
-    out.mid = { class = "DRUID", faction = "Alliance", names = names, prices = p, bind = b, owned = owned, done = done, age = 1 }
+    -- A Supernatural Device is in the log, The Ectoplasmic Distiller is finished and waiting to be handed in
+    out.mid = { class = "DRUID", faction = "Alliance", names = names, prices = p, bind = b, owned = owned, done = done, age = 1,
+      log = { [8922] = "active", [8921] = "ready" }, tomtom = {} }
   end
 
   -- late

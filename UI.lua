@@ -131,6 +131,37 @@ local function priceTip(e)
 	return tip
 end
 
+-- What the way button's tooltip says: where it points, or where the NPC is when the map has no point for him
+local function wayTip(npc, faction)
+	local name = T05:NPCName(npc, faction)
+	if not T05:WaypointCommand(npc, faction) then
+		return { name, name .. " is " .. (D.npcInside[npc] or "where the map cannot point") .. ".",
+			paint("The map has no point to give for him, so there is no waypoint.", C.faint) }
+	end
+	local w = D.npcWay[npc]
+	if not w.zone then w = w[faction] end
+	return { "Point the way to " .. name,
+		string.format("%s %g, %g", w.zone, w.x, w.y) .. (w.note and ("  (" .. w.note .. ")") or ""),
+		(SlashCmdList and SlashCmdList["TOMTOM_WAY"]) and paint("Sets a TomTom waypoint.", C.green)
+			or paint("TomTom is not installed: the click shows the /way line in chat.", C.amber) }
+end
+
+-- A small "way" button that sets a waypoint (and says what it points at when hovered)
+local function wayButton(parent)
+	local b = Kit.Button(parent, 34, 16, "way", F.small, function(self) T05:SetWaypoint(self.npc, self.faction) end)
+	b.edge = Kit.Border(b, C.gold, 0.6)
+	b:Hide()
+	return b
+end
+
+local function pointWayButton(b, npc, faction)
+	local usable = T05:WaypointCommand(npc, faction) ~= nil
+	local c = usable and C.gold or C.faint
+	b.npc, b.faction, b.tip = npc, faction, wayTip(npc, faction)
+	b.label:SetTextColor(c[1], c[2], c[3], 1)
+	b.edge:SetColor(c, usable and 0.7 or 0.5)
+end
+
 -- What a T0 piece's tooltip says under the item itself
 local function pieceTip(p)
 	local tip = {}
@@ -170,6 +201,9 @@ function UI:GetRow(i)
 	row.bar:SetWidth(3)
 	row.state = row:CreateTexture(nil, "ARTWORK")
 	row.state:SetSize(14, 14)
+	row.glyph = Kit.Text(row, F.section, C.gold, "CENTER")      -- the game's ! (to pick up) and ? (to hand in)
+	row.glyph:SetSize(16, 18)
+	row.way = wayButton(row)
 	row.dot = Kit.Fill(row, C.faint, 1, "ARTWORK")
 	row.dot:SetSize(5, 5)
 	row.icon = Kit.ItemIcon(row, 22)
@@ -196,7 +230,7 @@ function UI:SetRow(i, y, s)
 	row:SetPoint("TOPRIGHT", self.list, "TOPRIGHT", 0, -y)
 	row:SetHeight(h)
 	row.bg:SetColorTexture(1, 1, 1, s.zebra and 0.03 or 0)
-	row.bar:Hide(); row.state:Hide(); row.dot:Hide(); row.icon:Hide()
+	row.bar:Hide(); row.state:Hide(); row.dot:Hide(); row.icon:Hide(); row.glyph:Hide(); row.way:Hide()
 
 	local x = 12 + (s.indent or 0) * 20
 	if kind == "section" or kind == "total" then
@@ -205,11 +239,22 @@ function UI:SetRow(i, y, s)
 		row.bar:SetColorTexture(self.accent[1], self.accent[2], self.accent[3], 1)
 		row.bar:Show()
 		x = 16
-	elseif s.state == "done" or s.state == "current" then
-		row.state:SetTexture(s.state == "done" and ICON_OK or ICON_WAIT)
+	elseif s.state == "done" then
+		row.state:SetTexture(ICON_OK)
 		row.state:ClearAllPoints()
 		row.state:SetPoint("LEFT", row, "LEFT", x, 0)
 		row.state:Show()
+		x = x + 22
+	elseif s.state == "available" or s.state == "ready" or s.state == "active" then
+		-- as the game shows a quest: a gold ! to pick up, a gold ? to hand in, a grey ? while it is in your log
+		local c = (s.state == "active") and C.muted or C.gold
+		row.glyph:SetFontObject(F.section)
+		row.glyph:SetJustifyH("CENTER")
+		row.glyph:SetTextColor(c[1], c[2], c[3], 1)
+		row.glyph:SetText(s.state == "available" and "!" or "?")
+		row.glyph:ClearAllPoints()
+		row.glyph:SetPoint("LEFT", row, "LEFT", x - 1, 0)
+		row.glyph:Show()
 		x = x + 22
 	elseif s.state == "todo" then
 		row.dot:ClearAllPoints()
@@ -234,6 +279,12 @@ function UI:SetRow(i, y, s)
 	row.name:SetPoint("LEFT", row, "LEFT", x, 0)
 	row.name:SetWidth(max(40, ((s.wide or kind ~= "item") and NAME_RIGHT_WIDE or NAME_RIGHT_ITEM) - x))
 	row.name:SetText(s.text or "")
+	if s.way then
+		pointWayButton(row.way, s.way.npc, s.way.faction)
+		row.way:ClearAllPoints()
+		row.way:SetPoint("LEFT", row.name, "LEFT", min(row.name:GetStringWidth(), row.name:GetWidth()) + 8, 0)
+		row.way:Show()
+	end
 
 	local numFont = (kind == "colhead") and F.small or (kind == "total" and F.numBig or F.num)
 	for k = 1, 4 do
@@ -588,6 +639,7 @@ function UI:CreateOverview(content)
 		tile.hoverable = true
 		nextCard.bring[k] = tile
 	end
+	nextCard.way = wayButton(nextCard)
 	nextCard.gold = Kit.Line(nextCard, F.num, C.gold, "RIGHT", 100)
 	nextCard.gold:SetPoint("TOPRIGHT", nextCard, "TOPRIGHT", -14, -9)
 
@@ -718,15 +770,23 @@ function UI:UpdateOverview(r, z)
 	local s, qi, q = currentQuest(r)
 	for _, tile in ipairs(card.bring) do tile:Hide() end
 	card.gold:SetText("")
+	card.way:Hide()
 	card.note:SetWidth(420)
 	if not q then
 		card.kicker:SetText(r.own and "All done" or "")
 		card.title:SetText(paint("The set is complete.", C.green))
 		card.note:SetText("Every quest of the chain is turned in.")
 	else
-		card.kicker:SetText(r.own and string.format("Next step  ·  stage %d, quest %d of %d", s, qi, #D.stages[s].quests)
+		local log = r.own and T05:QuestState(q, s, r.class, r.faction)
+		local mark = (log == "ready" and paint("? ", C.gold)) or (log == "active" and paint("? ", C.muted)) or (r.own and paint("! ", C.gold)) or ""
+		card.kicker:SetText((r.own and string.format("Next step  ·  stage %d, quest %d of %d", s, qi, #D.stages[s].quests)
 			or string.format("Where it starts  ·  stage %d", s))
-		card.title:SetText(T05:QuestTitle(q, s, r.class, r.faction))
+			.. (log == "ready" and "  ·  ready to turn in" or log == "active" and "  ·  in your log" or r.own and "  ·  available" or ""))
+		card.title:SetText(mark .. T05:QuestTitle(q, s, r.class, r.faction))
+		pointWayButton(card.way, q.npc, r.faction)
+		card.way:ClearAllPoints()
+		card.way:SetPoint("LEFT", card.title, "LEFT", min(card.title:GetStringWidth(), 420) + 10, 0)
+		card.way:Show()
 		local npc = T05:NPC(q.npc, r.faction)
 		card.note:SetText((npc and (paint(npc, C.text) .. ". ") or "") .. (q.note or ""))
 		if q.gold then card.gold:SetText(money(q.gold) .. paint(" to hand in", C.muted)) end
@@ -1007,7 +1067,16 @@ function UI:QuestRows(r, z, rows)
 			local minimized = r.own and isDone and not self.open.quest[key]
 			local state = "todo"
 			if r.own then
-				if isDone then state = "done" elseif not currentFound then state = "current"; currentFound = true end
+				if isDone then
+					state = "done"
+				else
+					local log = T05:QuestState(q, s, class, faction)
+					if log == "ready" or log == "active" then
+						state, currentFound = log, true               -- taken: the ? of a quest in the log, and no other is offered
+					elseif not currentFound then
+						state, currentFound = "available", true       -- the first quest not done, and not taken yet: the !
+					end
+				end
 			end
 			local ids = T05:QuestIDs(q, s, class, faction)
 			local title = T05:QuestTitle(q, s, class, faction)
@@ -1020,8 +1089,9 @@ function UI:QuestRows(r, z, rows)
 			tip[#tip + 1] = paint("Quest ID " .. table.concat(ids, ", "), C.faint)
 			if r.own and isDone then tip[#tip + 1] = paint("Turned in. Click to show or hide what it asked for.", C.green) end
 			add({ kind = "quest", state = state, tip = tip,
-				text = (isDone and paint(title, C.faint) or paint(title, state == "current" and C.gold or C.text))
+				text = (isDone and paint(title, C.faint) or paint(title, (state == "available" or state == "ready") and C.gold or C.text))
 					.. paint("   " .. (npc or ""), C.faint),
+				way = not (r.own and isDone) and { npc = q.npc, faction = faction } or nil,
 				c4 = (r.own and isDone) and paint(minimized and "show" or "hide", C.faint) or (q.gold and money(q.gold) or nil),
 				toggle = (r.own and isDone) and function() self.open.quest[key] = not self.open.quest[key] end or nil })
 
@@ -1180,28 +1250,5 @@ function UI:Refresh()
 	local owner = GameTooltip:IsShown() and GameTooltip:GetOwner()
 	if owner and owner.hoverable then
 		if owner:IsVisible() and (owner.itemID or owner.tip) then rowEnter(owner) else GameTooltip:Hide() end
-	end
-end
-
----------------------------------------------------------------------------
--- LibDataBroker launcher (minimap icon if LibDBIcon is present)
----------------------------------------------------------------------------
-function T05:SetupLauncher()
-	local LDB = LibStub and LibStub("LibDataBroker-1.1", true)
-	if not LDB then return end
-	local obj = LDB:NewDataObject("T05Calc", {
-		type = "launcher",
-		text = "T0.5",
-		icon = "Interface\\Icons\\INV_Misc_Coin_01",
-		OnClick = function() UI:Toggle() end,
-		OnTooltipShow = function(tt)
-			tt:AddLine("T0.5 Calc")
-			tt:AddLine("Click: open / close", 1, 1, 1)
-		end,
-	})
-	local icon = LibStub("LibDBIcon-1.0", true)
-	if icon and obj then
-		T05CalcDB.minimap = T05CalcDB.minimap or {}
-		icon:Register("T05Calc", obj, T05CalcDB.minimap)
 	end
 end

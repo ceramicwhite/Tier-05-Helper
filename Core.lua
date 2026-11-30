@@ -4,7 +4,7 @@ local ADDON, T05 = ...
 local D = T05.Data
 local CALLER = "T05Calc"
 
-T05.version = "0.2.0"
+T05.version = "0.3.0"
 
 ---------------------------------------------------------------------------
 -- API compatibility (Classic Era / SoD / Hardcore / Anniversary)
@@ -353,6 +353,88 @@ function T05:NPC(key, faction)
 	return v or key
 end
 
+-- The NPC's name without the place in brackets: "Deliana (Ironforge)" is "Deliana"
+function T05:NPCName(key, faction)
+	local full = self:NPC(key, faction) or key
+	return (full:gsub(" %b()$", ""))
+end
+
+-- What TomTom's /way takes for this NPC, as Wowhead writes it ("Ironforge 44, 51 Deliana"), or nil when he is inside a dungeon.
+-- forTomTom: what is handed to TomTom itself, which takes the zone's map id ("#1455") when its own table has exactly one for the name.
+function T05:WaypointCommand(key, faction, forTomTom)
+	local w = D.npcWay[key]
+	if w and not w.zone then w = w[faction] end
+	if not w then return nil end
+	local zone = w.zone
+	if forTomTom then
+		local id = type(TomTom) == "table" and type(TomTom.NameToMapId) == "table" and TomTom.NameToMapId[w.zone]
+		if type(id) == "number" then zone = "#" .. id end
+	end
+	return string.format("%s %g, %g %s", zone, w.x, w.y, self:NPCName(key, faction))
+end
+
+-- Points TomTom at the NPC. Returns whether it did; when it could not, says why in chat.
+function T05:SetWaypoint(key, faction)
+	local cmd = self:WaypointCommand(key, faction)
+	local name = self:NPCName(key, faction)
+	if not cmd then
+		self:Print(name .. " is " .. (D.npcInside[key] or "where the map cannot point") .. ": there is no waypoint for him.")
+		return false
+	end
+	local tomtom = SlashCmdList and SlashCmdList["TOMTOM_WAY"]
+	if type(tomtom) == "function" and pcall(tomtom, self:WaypointCommand(key, faction, true)) then return true end
+	self:Print("TomTom is not available. With it, this points the way to " .. name .. ":  /way " .. cmd)
+	return false
+end
+
+-- Whether a quest is in the player's log: "ready" (finished, to turn in), "active" (in the log, not finished) or nil. Reads the game's
+-- newer quest log calls, then the older ones, so it works on either; a client with neither says nil.
+local function onQuest(id)
+	local c = C_QuestLog
+	if c and c.IsOnQuest then
+		local ok, on = pcall(c.IsOnQuest, id)
+		if ok then return on and true or false end
+	end
+	if GetQuestLogIndexByID then
+		local ok, index = pcall(GetQuestLogIndexByID, id)
+		if ok and type(index) == "number" and index > 0 then return true, index end
+	end
+	return false
+end
+
+local function readyToTurnIn(id, index)
+	local c = C_QuestLog
+	if c and c.IsComplete then
+		local ok, done = pcall(c.IsComplete, id)
+		if ok then return done and true or false end
+	end
+	if IsQuestComplete then
+		local ok, done = pcall(IsQuestComplete, id)
+		if ok then return done and true or false end
+	end
+	if index and GetQuestLogTitle then
+		local ok, _, _, _, _, _, complete = pcall(GetQuestLogTitle, index)
+		if ok then return complete == 1 end
+	end
+	return false
+end
+
+function T05:QuestState(q, stageIndex, class, faction)
+	local ids = self:QuestIDs(q, stageIndex, class, faction)
+	if q.ids == "CLASS" then
+		for _, id in ipairs(D.foreverClassQuests[stageIndex]) do ids[#ids + 1] = id end
+	end
+	local active
+	for _, id in ipairs(ids) do
+		local on, index = onQuest(id)
+		if on then
+			if readyToTurnIn(id, index) then return "ready" end
+			active = true
+		end
+	end
+	return active and "active" or nil
+end
+
 function T05:ResolveItem(id, faction)
 	if id == "SAMPLE" then return D.sample[faction] end
 	return id
@@ -621,6 +703,10 @@ function T05:PrintQuests()
 				done = done + 1
 				mark = "[x]"
 				if not flagged then note = "  |cffffa040(the chain says so)|r" end
+			else
+				local state = self:QuestState(q, s, class, faction)
+				if state == "ready" then note = "  |cffffd24d(ready to turn in)|r"
+				elseif state == "active" then note = "  |cff9d9d9d(in your log)|r" end
 			end
 			self:Print(string.format("  %s %s  |cff9d9d9d%s|r%s", mark, self:QuestTitle(q, s, class, faction), table.concat(ids, ", "), note))
 		end
@@ -839,7 +925,7 @@ end)
 for _, e in ipairs({ "ADDON_LOADED", "PLAYER_LOGIN", "BANKFRAME_OPENED", "BANKFRAME_CLOSED",
 	"BAG_UPDATE_DELAYED", "PLAYERBANKSLOTS_CHANGED", "QUEST_TURNED_IN", "QUEST_LOG_UPDATE",
 	"GET_ITEM_INFO_RECEIVED", "QUEST_DATA_LOAD_RESULT", "UPDATE_FACTION", "PLAYER_EQUIPMENT_CHANGED",
-	"AUCTION_HOUSE_CLOSED", "AUCTION_HOUSE_SHOW", "MERCHANT_SHOW", "MERCHANT_UPDATE" }) do
+	"AUCTION_HOUSE_CLOSED", "AUCTION_HOUSE_SHOW", "MERCHANT_SHOW", "MERCHANT_UPDATE", "QUEST_ACCEPTED", "QUEST_REMOVED" }) do
 	register(e)
 end
 
@@ -874,6 +960,8 @@ SlashCmdList["T05CALC"] = function(msg)
 		T05:PrintList()
 	elseif cmd == "quests" then
 		T05:PrintQuests()
+	elseif cmd == "minimap" then
+		T05:ToggleMinimapButton()
 	elseif cmd == "class" then
 		local token = classAliases[rest] or string.upper(rest)
 		if D.sets[token] then
@@ -905,5 +993,6 @@ SlashCmdList["T05CALC"] = function(msg)
 		T05:Print("/t05 class <name> - view another class (warrior, mage, druid...)")
 		T05:Print("/t05 faction alliance or /t05 faction horde")
 		T05:Print("/t05 scale <0.5-1.5> - make the window smaller or larger")
+		T05:Print("/t05 minimap - hide or show the minimap button")
 	end
 end

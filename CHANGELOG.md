@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.0
+
+- Quests are marked as the game marks them: a gold **!** on the first quest you can pick up, a grey **?** while it is in your log, a gold **?** once it is finished and ready to hand in, and a check mark when it is turned in. The Overview's next step wears the same mark. (The first quest used to show a ? from the start, which looked like a finished one.)
+- A small **way** button beside each quest and NPC name points TomTom at the NPC, with the same `/way` lines Wowhead gives (Deliana, Mokvar, Mux Manascrambler, Anthion Harmon). Falrin Treeshaper and Bodley stand inside dungeons, where there is no point on the map to give: their button says where they are. Without TomTom, the click shows the `/way` line in chat.
+- `/t05 quests` also says which quests are in your log and which are ready to hand in.
+- A minimap button, with the addon's new logo (a gold coin with an upgrade chevron): click it to open the window, drag it round the minimap, and `/t05 minimap` hides it or shows it again. If LibDBIcon is already loaded, the button is registered there instead, so a minimap button bar can collect it. The logo is also the addon's icon in the addon list.
+
 ## 0.2.0
 
 - Quests you have turned in are checked off and minimized: a turned-in quest shrinks to one line, and a stage that is all turned in to its header. Click either to open it again. Another class's quests, which you are only planning, are never minimized.

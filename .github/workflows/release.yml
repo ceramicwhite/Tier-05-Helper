@@ -55,6 +55,8 @@ jobs:
           fi
           unzip -Z1 "$zip_path" | grep -qx 'T05Calc/T05Calc.toc'
           unzip -Z1 "$zip_path" | grep -qx 'T05Calc/LICENSE'
+          unzip -Z1 "$zip_path" | grep -qx 'T05Calc/Media/logo.tga'
+          unzip -Z1 "$zip_path" | grep -qx 'T05Calc/Media/minimap.tga'
 
       - name: Keep the zip with this run
         uses: actions/upload-artifact@v7

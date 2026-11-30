@@ -8,15 +8,23 @@ local G = 10000 -- one gold, in copper
 
 -- opts.prices: item id -> copper (the Auctionator stub); opts.ahtg: the AHTG_DB global of Auction House To Go; opts.faction: the
 -- player's faction group; opts.bind: item id -> bind type (1 BoP, 2 BoE); opts.owned: item id -> count; opts.standing: reputation
--- reaction; opts.class: the player's class token; opts.done: set of quest ids turned in; opts.tsm: item id -> copper from TradeSkillMaster; opts.classic: load as a Classic Era client, where the Duke of Cynders still exists, instead of WoW Forever.
+-- reaction; opts.class: the player's class token; opts.done: set of quest ids turned in; opts.log, opts.oldLog: the quest log (see below); opts.tomtom: a table that collects TomTom's /way commands; opts.chat: a table that collects chat lines; opts.tsm: item id -> copper from TradeSkillMaster; opts.classic: load as a Classic Era client, where the Duke of Cynders still exists, instead of WoW Forever.
 local function load(opts)
   opts = opts or {}
   local env = setmetatable({
     CreateFrame = function() return setmetatable({}, { __index = function() return function() end end }) end,
     SlashCmdList = {},
-    DEFAULT_CHAT_FRAME = { AddMessage = function() end },
+    DEFAULT_CHAT_FRAME = { AddMessage = function(_, msg) if opts.chat then opts.chat[#opts.chat + 1] = msg end end },
     UnitClass = function() return opts.class or "DRUID", opts.class or "DRUID" end,
-    C_QuestLog = { IsQuestFlaggedCompleted = function(id) return (opts.done or {})[id] and true or false end },
+    C_QuestLog = {
+      IsQuestFlaggedCompleted = function(id) return (opts.done or {})[id] and true or false end,
+      -- opts.log: quest id -> "active" (in the log) or "ready" (in the log and finished)
+      IsOnQuest = (opts.log and not opts.oldLog) and function(id) return opts.log[id] ~= nil end or nil,
+      IsComplete = (opts.log and not opts.oldLog) and function(id) return opts.log[id] == "ready" end or nil,
+    },
+    -- the game's older quest log calls, for a client without the ones above (opts.oldLog)
+    GetQuestLogIndexByID = opts.log and opts.oldLog and function(id) return opts.log[id] and id or 0 end or nil,
+    GetQuestLogTitle = opts.log and opts.oldLog and function(index) return "title", 60, 0, false, false, opts.log[index] == "ready" and 1 or nil end or nil,
     UnitFactionGroup = function() return opts.faction or "Alliance" end,
     GetFactionInfoByID = function() return "Argent Dawn", nil, opts.standing or 6 end,
     GetItemCount = function(id) return (opts.owned or {})[id] or 0 end,
@@ -39,6 +47,8 @@ local function load(opts)
       GetAuctionAgeByItemID = function() return 2 end,
     } } }
   end
+  if opts.tomtom then env.SlashCmdList.TOMTOM_WAY = function(msg) opts.tomtom[#opts.tomtom + 1] = msg end end
+  if opts.tomtomZones then env.TomTom = { NameToMapId = opts.tomtomZones } end   -- TomTom's table of zone names and map ids
   local T05 = {}
   for _, rel in ipairs({ "Data.lua", "Core.lua" }) do
     assert(loadfile(H.addonDir .. "/" .. rel, "t", env))("T05Calc", T05)
@@ -404,4 +414,87 @@ test("another class's quest id does not turn a quest in for this one unless the 
   for s = 1, 4 do
     for qi in ipairs(res.prog.done[s]) do H.falsy(res.prog.done[s][qi], "nothing is done: " .. s .. "/" .. qi) end
   end
+end)
+
+---------------------------------------------------------------------------
+-- The quest log: available, in the log, ready to turn in
+---------------------------------------------------------------------------
+test("a quest is in your log, or ready to turn in, as the game says", function()
+  local T05 = load({ log = { [8922] = "active", [8921] = "ready" } })
+  local D = T05.Data
+  local supernatural, distiller, hunting = D.stages[2].quests[1], D.stages[2].quests[2], D.stages[2].quests[3]
+  H.eq(T05:QuestState(supernatural, 2, "DRUID", "A"), "active")
+  H.eq(T05:QuestState(distiller, 2, "DRUID", "A"), "ready")
+  H.eq(T05:QuestState(hunting, 2, "DRUID", "A"), nil, "a quest you have not taken")
+end)
+
+test("the quest log is read through the game's older calls too", function()
+  local T05 = load({ log = { [8922] = "active", [8921] = "ready" }, oldLog = true })
+  local D = T05.Data
+  H.eq(T05:QuestState(D.stages[2].quests[1], 2, "DRUID", "A"), "active")
+  H.eq(T05:QuestState(D.stages[2].quests[2], 2, "DRUID", "A"), "ready")
+  H.eq(T05:QuestState(D.stages[2].quests[3], 2, "DRUID", "A"), nil)
+end)
+
+test("without any quest log calls a quest is simply not in the log", function()
+  local T05 = load({})
+  H.eq(T05:QuestState(T05.Data.stages[2].quests[1], 2, "DRUID", "A"), nil)
+end)
+
+test("a class quest is in the log under Forever's own id too", function()
+  local T05 = load({ log = { [84150] = "ready" } })
+  local D = T05.Data
+  H.eq(T05:QuestState(D.stages[1].quests[1], 1, "DRUID", "A"), "ready")
+end)
+
+---------------------------------------------------------------------------
+-- Waypoints
+---------------------------------------------------------------------------
+test("each NPC's /way line is the one Wowhead gives, with the NPC's name", function()
+  local T05 = load()
+  H.eq(T05:WaypointCommand("FACTION", "A"), "Ironforge 44, 51 Deliana")
+  H.eq(T05:WaypointCommand("FACTION", "H"), "Orgrimmar 38, 36 Mokvar")
+  H.eq(T05:WaypointCommand("MUX", "A"), "Tanaris 50, 27 Mux Manascrambler")
+  H.eq(T05:WaypointCommand("ANTHION", "H"), "Eastern Plaguelands 31, 12.8 Anthion Harmon")
+end)
+
+test("an NPC inside a dungeon has no point to give, and the click says where he is", function()
+  local chat = {}
+  local T05 = load({ chat = chat, tomtom = {} })
+  H.eq(T05:WaypointCommand("FALRIN", "A"), nil)
+  H.eq(T05:WaypointCommand("BODLEY", "A"), nil)
+  H.falsy(T05:SetWaypoint("FALRIN", "A"))
+  H.truthy(table.concat(chat, "\n"):find("Falrin Treeshaper", 1, true), table.concat(chat, "\n"))
+  H.truthy(table.concat(chat, "\n"):find("Dire Maul", 1, true))
+end)
+
+test("TomTom is handed the /way line, and without TomTom the line is shown to type", function()
+  local sent = {}
+  local T05 = load({ tomtom = sent })
+  H.truthy(T05:SetWaypoint("FACTION", "A"))
+  H.eq(sent, { "Ironforge 44, 51 Deliana" })
+  local chat = {}
+  local plain = load({ chat = chat })
+  H.falsy(plain:SetWaypoint("MUX", "A"))
+  local out = table.concat(chat, "\n")
+  H.truthy(out:find("TomTom", 1, true), out)
+  H.truthy(out:find("/way Tanaris 50, 27 Mux Manascrambler", 1, true), out)
+end)
+
+test("a TomTom that errors does not take the addon down with it", function()
+  local chat = {}
+  local T05, env = load({ chat = chat })
+  env.SlashCmdList.TOMTOM_WAY = function() error("boom") end
+  H.falsy(T05:SetWaypoint("FACTION", "A"))
+  H.truthy(table.concat(chat, "\n"):find("/way Ironforge 44, 51 Deliana", 1, true))
+end)
+
+test("when TomTom knows the zone's map id, that is what it is handed, so no name can be ambiguous", function()
+  local sent = {}
+  local T05 = load({ tomtom = sent, tomtomZones = { Ironforge = 1455, Tanaris = 1446, ["Eastern Plaguelands"] = { 1, 2 } } })
+  H.truthy(T05:SetWaypoint("FACTION", "A"))
+  H.truthy(T05:SetWaypoint("MUX", "A"))
+  H.truthy(T05:SetWaypoint("ANTHION", "A"))      -- two maps of that name: the name is left for TomTom to sort out
+  H.eq(sent, { "#1455 44, 51 Deliana", "#1446 50, 27 Mux Manascrambler", "Eastern Plaguelands 31, 12.8 Anthion Harmon" })
+  H.eq(T05:WaypointCommand("FACTION", "A"), "Ironforge 44, 51 Deliana", "what is shown to a person stays the name")
 end)

@@ -96,3 +96,32 @@ test("Forever's own class quests: four families of 18 ids, none shared with each
     end
   end
 end)
+
+test("every NPC a quest names has a place on the map, or says why not", function()
+  local D = loadData()
+  local function check(way, label)
+    H.truthy(type(way.zone) == "string" and #way.zone > 0, label .. " names a zone")
+    H.truthy(type(way.x) == "number" and way.x > 0 and way.x <= 100, label .. " has an x in percent")
+    H.truthy(type(way.y) == "number" and way.y > 0 and way.y <= 100, label .. " has a y in percent")
+  end
+  local seen = {}
+  for _, stage in ipairs(D.stages) do
+    for _, q in ipairs(stage.quests) do
+      local key = q.npc
+      if not seen[key] then
+        seen[key] = true
+        H.truthy(D.npc[key], key .. " has a name")
+        local way, inside = D.npcWay[key], D.npcInside[key]
+        H.truthy(way or inside, key .. " has a point or a reason")
+        if way and way.zone then
+          check(way, key)
+        elseif way then
+          check(way.A, key .. " (Alliance)")
+          check(way.H, key .. " (Horde)")
+        else
+          H.truthy(type(inside) == "string" and #inside > 0, key .. " says where he is")
+        end
+      end
+    end
+  end
+end)

@@ -10,6 +10,8 @@ version="$(sed -n 's/^## Version: *//p' "$toc" | tr -d '\r')"
 out="$root/dist/T05Calc-$version.zip"
 
 files=(T05Calc.toc LICENSE README.md CHANGELOG.md)
+# the textures: the addon's logo and the minimap button's icon
+while IFS= read -r f; do files+=("$f"); done < <(cd "$root" && find Media -type f -name '*.tga' | sort)
 missing=0
 for f in "${files[@]}"; do
   [ -f "$root/$f" ] || { echo "$f is missing" >&2; missing=1; }

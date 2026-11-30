@@ -164,11 +164,13 @@ function M.SetHeight(self, h) self.__h = h; bump() end
 function M.GetWidth(self) local _, _, w = rect(self); return w end
 function M.GetHeight(self) local _, _, _, h = rect(self); return h end
 function M.GetSize(self) local _, _, w, h = rect(self); return w, h end
+-- The client measures from the screen's bottom left, with y going up; rect() measures from the top left, with y going down.
+local function screenHeight(self) return self.__env.UIParent.__h end
 function M.GetLeft(self) local l = rect(self); return l end
-function M.GetTop(self) local _, t = rect(self); return t end
+function M.GetTop(self) local _, t = rect(self); return screenHeight(self) - t end
 function M.GetRight(self) local l, _, w = rect(self); return l + w end
-function M.GetBottom(self) local _, t, _, h = rect(self); return t + h end
-function M.GetCenter(self) local l, t, w, h = rect(self); return l + w / 2, t + h / 2 end
+function M.GetBottom(self) local _, t, _, h = rect(self); return screenHeight(self) - (t + h) end
+function M.GetCenter(self) local l, t, w, h = rect(self); return l + w / 2, screenHeight(self) - (t + h / 2) end
 function M.GetRect(self) return rect(self) end
 
 function M.GetParent(self) return self.__parent end

@@ -183,6 +183,22 @@ D.npc = {
 	BODLEY = "Bodley (Blackrock Mountain, ghost)",
 }
 
+-- Where each NPC stands: the /way lines in Wowhead Forever's guide to this chain ("How to Acquire Tier 0.5 Dungeon Sets in Forever"). A zone,
+-- and x and y in percent, as TomTom's /way takes them. Falrin and Bodley stand inside dungeons, where the map has no point to give (Wowhead
+-- gives none either), so they say where they are instead.
+D.npcWay = {
+	FACTION = {
+		A = { zone = "Ironforge", x = 44, y = 51, note = "in the throne room" },
+		H = { zone = "Orgrimmar", x = 38, y = 36, note = "in Thrall's room" },
+	},
+	MUX = { zone = "Tanaris", x = 50, y = 27 },
+	ANTHION = { zone = "Eastern Plaguelands", x = 31, y = 12.8 },
+}
+D.npcInside = {
+	FALRIN = "inside Dire Maul, in the library",
+	BODLEY = "inside Blackrock Mountain, outside the Blackrock Spire entrance",
+}
+
 -- Bodley's random pick (only one of the 4 versions is offered)
 local componentOptions = {
 	{ item = 22226, where = "Hive'Regal (Silithus)", boss = "Mor Grayhoof - Lower Blackrock Spire" },

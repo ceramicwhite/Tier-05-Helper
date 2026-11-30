@@ -9,6 +9,7 @@ manual-changelog:
   markup-type: markdown
 
 ignore:
+  - branding
   - scripts
   - tests
   - CLAUDE.md

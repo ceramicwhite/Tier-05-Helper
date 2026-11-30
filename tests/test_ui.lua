@@ -51,6 +51,8 @@ local function goTab(T05, key)
   T05.UI.tabButtons[key]:Click()
 end
 
+local function plainText(text) return (text:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")) end
+
 test("the addon loads in the TOC's order and writes no global of its own that it should not", function()
   local _, _, leaks = Boot.boot({})
   H.eq(table.concat(leaks, ", "), "", "globals the addon created by accident")
@@ -62,7 +64,9 @@ test("the window opens on the overview and says what is left to pay", function()
   local text = visibleText(env)
   H.truthy(text:find("Left to pay", 1, true), "the headline label")
   H.eq(T05.UI.title:GetText(), T05.Data.sets.DRUID.t05, "the title is the set")
-  H.truthy(T05.UI.ov.heroValue:GetText():find("UI%-GoldIcon"), "the figure has a coin")
+  local figure = T05.UI.ov.heroValue:GetText()
+  H.truthy(figure:find("g", 1, true), "the figure is in gold")
+  H.falsy(figure:find("|T", 1, true), "no coin picture: it is a small texture, and blown up to this size it blurs and outgrows the digits")
   H.truthy(Stub.visible(T05.UI.ov.root) and not Stub.visible(T05.UI.list), "the overview, not the list")
 end)
 
@@ -91,8 +95,52 @@ test("a Bind on Equip T0 piece shows its price on the overview, and a Bind on Pi
   H.truthy(boe:find("BoE", 1, true), "the BoE badge: " .. boe)
   H.truthy(boe:find("200g", 1, true), "its price: " .. boe)
   local bop = bopTile.price:GetText():gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
-  H.truthy(bop:find("Bind on Pickup", 1, true), bop)
+  H.eq(bop, "Drakkisath · UBRS", "a piece nobody sells says where it drops")
   H.falsy(bop:find("%dg"), "no price on a piece nobody can sell")
+  Stub.fire(bopTile, "OnEnter")
+  local text = Stub.tooltipText(env.GameTooltip)
+  H.truthy(text:find("Bind on Pickup", 1, true), text)
+  H.truthy(text:find("Drops from General Drakkisath in Upper Blackrock Spire", 1, true), text)
+end)
+
+test("every Bind on Pickup piece's card names its dungeon and fits on the card, and a piece you own does not", function()
+  local probe = Boot.boot({})
+  local D = probe.Data
+  local binds = {}
+  for _, slot in ipairs(D.slotOrder) do binds[D.sets.DRUID[slot][1]] = 1 end
+  local T05, env = open({ bind = binds })
+  local shown = {}
+  for _, tile in ipairs(T05.UI.ov.tiles) do
+    local src = D.t0Source[tile.slotKey]
+    local text = plainText(tile.price:GetText())
+    H.eq(text, src.short, tile.slotKey .. " says where it drops")
+    H.truthy(tile.price:GetStringWidth() <= tile.price:GetWidth() + 0.5, "'" .. text .. "' fits the card")
+    shown[#shown + 1] = text
+  end
+  H.eq(#shown, 8)
+  -- the Bracers are in the bag: nothing to look for
+  local T052 = open({ bind = binds, owned = { [D.sets.DRUID.WRIST[1]] = 1 } })
+  for _, tile in ipairs(T052.UI.ov.tiles) do
+    if tile.slotKey == "WRIST" then H.truthy(plainText(tile.price:GetText()):find("You have it", 1, true), tile.price:GetText()) end
+  end
+end)
+
+test("a Bind on Equip piece nobody listed shows its dungeon in the tooltip, and a piece the game has not described yet follows the guide", function()
+  local probe = Boot.boot({})
+  local D = probe.Data
+  local belt = D.sets.DRUID.WAIST[1]
+  local T05, env = open({ prices = {}, bind = { [belt] = 2 } })
+  for _, tile in ipairs(T05.UI.ov.tiles) do
+    if tile.itemID == belt then
+      Stub.fire(tile, "OnEnter")
+      H.truthy(Stub.tooltipText(env.GameTooltip):find("Drops from trash mobs in Lower Blackrock Spire and Stratholme", 1, true), Stub.tooltipText(env.GameTooltip))
+    end
+  end
+  -- no bind information at all: the helm is a Bind on Pickup piece according to the guide, so the card says where it drops
+  local T052 = open({ prices = {}, bind = {} })
+  for _, tile in ipairs(T052.UI.ov.tiles) do
+    if tile.slotKey == "HEAD" then H.eq(plainText(tile.price:GetText()), "Gandling · Scholo") end
+  end
 end)
 
 test("hovering a T0 tile shows the item and what is known about its price", function()
@@ -363,6 +411,15 @@ test("the Quests tab opens at the stage you are on, and a refresh while you read
   local at = T05.UI.scroll:GetVerticalScroll()
   H.truthy(at > 0, "stages 1 and 2 are done, so it scrolled past them")
   H.truthy(Stub.rect(T05.UI.rows[1]) and true, "rows exist")
+  -- the stage you are on starts just under the column headings, not behind them
+  local _, hy, _, hh = Stub.rect(T05.UI.head)
+  local stage3
+  for _, row in ipairs(T05.UI.rows) do
+    if row:IsShown() and plainText(row.name:GetText()):find("Stage 3", 1, true) == 1 then stage3 = row end
+  end
+  local _, top = Stub.rect(stage3)
+  H.truthy(top >= hy + hh - 0.5, "the stage's header is below the headings (" .. top .. " vs " .. hy + hh .. ")")
+  H.truthy(top < hy + hh + 40, "and close under them, not scrolled further than it needs")
   Stub.fire(T05.UI.scroll, "OnMouseWheel", -1)
   local moved = T05.UI.scroll:GetVerticalScroll()
   T05.UI:Refresh()
@@ -380,7 +437,9 @@ test("the pooled rows keep their alignment and colors after the font is set on t
       if row:IsShown() then
         H.eq(row.name.__justifyH, "LEFT", "a name is left-aligned")
         for k = 1, 4 do H.eq(row.c[k].__justifyH, "RIGHT", "figures are right-aligned (column " .. k .. ")") end
-        H.truthy(row.name.__textColor and row.name.__textColor[1] > 0.8, "a name is the text color, not whatever the font object had")
+        local c, ink = row.name.__textColor, T05.Kit.C
+        H.truthy(c and (c[1] == ink.text[1] or c[1] == ink.muted[1]), "a name is the text color, not whatever the font object had")
+        H.eq(row.npc.__justifyH, "LEFT", "the given-by column is left-aligned")
       end
     end
   end
@@ -763,5 +822,609 @@ test("the way button never runs into a row's figures", function()
       end
     end
     H.eq(table.concat(bad, "\n"), "", "buttons that collide")
+  end
+end)
+
+---------------------------------------------------------------------------
+-- Shopping list: search the auction house for all of it, or save it as an Auctionator list
+---------------------------------------------------------------------------
+local function shoppingTab(T05, env)
+  env.T05CalcDB.tab = "shopping"
+  T05.UI:Refresh()
+end
+
+local function plain(text) return (text:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")) end
+
+test("the Shopping list tab has a search button and a save button, and the other tabs do not", function()
+  local atr = {}
+  local T05, env = open({ atr = atr, ahOpen = true })
+  H.falsy(Stub.visible(T05.UI.shopButtons.search), "not on the overview")
+  shoppingTab(T05, env)
+  local terms = T05:ShoppingTerms(T05.UI.report)
+  H.truthy(#terms > 5, "there is a list to search for")
+  H.truthy(Stub.visible(T05.UI.shopButtons.search) and Stub.visible(T05.UI.shopButtons.save))
+  H.truthy(plain(T05.UI.shopButtons.search.label:GetText()):find("(" .. #terms .. ")", 1, true), T05.UI.shopButtons.search.label:GetText())
+  questsTab(T05, env)
+  H.falsy(Stub.visible(T05.UI.shopButtons.search), "not on the quests tab")
+  H.falsy(Stub.visible(T05.UI.shopButtons.save), "and no save button either")
+  goTab(T05, "sets")
+  H.falsy(Stub.visible(T05.UI.shopButtons.search) or Stub.visible(T05.UI.shopButtons.save), "nor on the sets tab")
+end)
+
+test("with the auction house open, one click searches for all of it at once", function()
+  local atr = {}
+  local T05, env = open({ atr = atr, ahOpen = true })
+  shoppingTab(T05, env)
+  T05.UI.shopButtons.search:Click()
+  H.eq(#atr.searches, 1, "a single search")
+  H.eq(atr.searches[1].caller, "T05Calc")
+  H.eq(#atr.searches[1].terms, #T05:ShoppingTerms(T05.UI.report), "everything on the list")
+  H.truthy(atr.searches[1].terms[1].isExact and atr.searches[1].terms[1].quantity >= 1)
+end)
+
+test("with the auction house closed the search button says so, and sends nothing", function()
+  local atr = {}
+  local T05, env, _, chat = open({ atr = atr })
+  shoppingTab(T05, env)
+  T05.UI.shopButtons.search:Click()
+  H.eq(#atr.searches, 0)
+  H.truthy(table.concat(chat, "\n"):find("Open the auction house", 1, true), table.concat(chat, "\n"))
+  Stub.fire(T05.UI.shopButtons.search, "OnEnter")
+  H.truthy(Stub.tooltipText(env.GameTooltip):find("Open the auction house", 1, true), Stub.tooltipText(env.GameTooltip))
+end)
+
+test("the search button looks ready only when it can work", function()
+  local function gold(b) local c = b.label.__textColor return c[1] > 0.9 and c[2] > 0.7 and c[3] < 0.5 end
+  local T05, env = open({ atr = {}, ahOpen = true })
+  shoppingTab(T05, env)
+  H.truthy(gold(T05.UI.shopButtons.search), "ready: gold")
+  H.truthy(gold(T05.UI.shopButtons.save))
+  T05, env = open({ atr = {} })
+  shoppingTab(T05, env)
+  H.falsy(gold(T05.UI.shopButtons.search), "the auction house is shut: dim")
+  H.truthy(gold(T05.UI.shopButtons.save), "saving needs no auction house")
+  T05, env = open({ noAuctionator = true, prices = {} })
+  shoppingTab(T05, env)
+  H.falsy(gold(T05.UI.shopButtons.search), "no Auctionator: dim")
+  H.falsy(gold(T05.UI.shopButtons.save))
+end)
+
+test("the save button makes the Auctionator list wherever you are", function()
+  local atr = {}
+  local T05, env = open({ atr = atr })
+  shoppingTab(T05, env)
+  T05.UI.shopButtons.save:Click()
+  H.eq(#atr.lists, 1)
+  H.eq(atr.lists[1].name, "T0.5 Calc")
+  H.eq(#atr.lists[1].strings, #T05:ShoppingTerms(T05.UI.report))
+end)
+
+test("without Auctionator the buttons explain what they need instead of failing", function()
+  local T05, env, _, chat = open({ noAuctionator = true, prices = {} })
+  shoppingTab(T05, env)
+  T05.UI.shopButtons.search:Click()
+  T05.UI.shopButtons.save:Click()
+  H.truthy(table.concat(chat, "\n"):find("Auctionator", 1, true), table.concat(chat, "\n"))
+end)
+
+test("the two buttons sit inside the window, above the first row, and do not touch each other", function()
+  local T05, env = open({ atr = {}, ahOpen = true })
+  shoppingTab(T05, env)
+  local a, b = T05.UI.shopButtons.search, T05.UI.shopButtons.save
+  H.truthy(inWindow(T05.UI.frame, a) and Stub.within(a, T05.UI.frame), "the search button is in the window")
+  H.truthy(Stub.within(b, T05.UI.frame), "the save button is in the window")
+  H.falsy(Stub.overlaps(a, b), "not on top of each other")
+  local ab = select(2, Stub.rect(a)) + select(4, Stub.rect(a))
+  local firstRowTop
+  for _, row in ipairs(T05.UI.rows) do
+    if row:IsShown() and row.name:GetText() ~= "" then firstRowTop = select(2, Stub.rect(row)); break end
+  end
+  H.truthy(ab <= firstRowTop + 0.5, "the buttons end before the list's first line")
+  local _, hy, _, hh = Stub.rect(T05.UI.head)
+  H.truthy(select(2, Stub.rect(a)) >= hy + hh - 0.5, "the buttons start under the column headings, not behind them")
+end)
+
+---------------------------------------------------------------------------
+-- Columns that line up, headings that stay, and a total at the foot of each section
+---------------------------------------------------------------------------
+test("on the Quests tab the given-by column and the way buttons start at the same place on every quest row", function()
+  local T05, env = open({ tomtom = {} })
+  questsTab(T05, env)
+  local npcLeft, wayLeft, quests = {}, {}, 0
+  for _, row in ipairs(T05.UI.rows) do
+    if row:IsShown() and row.npc:GetText() ~= "" then
+      quests = quests + 1
+      npcLeft[#npcLeft + 1] = Stub.rect(row.npc)
+      if row.way:IsShown() then wayLeft[#wayLeft + 1] = Stub.rect(row.way) end
+      local nl, _, nw = Stub.rect(row.name)
+      H.truthy(nl + math.min(row.name:GetStringWidth(), nw) <= Stub.rect(row.npc) + 0.5, "the title ends before the NPC: " .. row.name:GetText())
+      local _, _, cw = Stub.rect(row.npc)
+      H.truthy(row.npc:GetStringWidth() <= cw + 0.5, "the NPC fits its column: " .. row.npc:GetText())
+    end
+  end
+  H.truthy(quests >= 20, "the quests have a given-by column (" .. quests .. ")")
+  for _, x in ipairs(npcLeft) do H.eq(x, npcLeft[1], "every NPC starts at the same x") end
+  H.truthy(#wayLeft >= 20, "most quests have a way button")
+  for _, x in ipairs(wayLeft) do H.eq(x, wayLeft[1], "every way button starts at the same x") end
+  H.truthy(wayLeft[1] < npcLeft[1], "the buttons come before the NPCs, as the headings do")
+end)
+
+test("the given-by column never runs into the figures, and the button never into the NPC", function()
+  local T05, env = open({ tomtom = {} })
+  for _, faction in ipairs({ "A", "H" }) do
+    T05.viewFaction = faction
+    questsTab(T05, env)
+    for _, row in ipairs(T05.UI.rows) do
+      if row:IsShown() and row.npc:GetText() ~= "" then
+        local nl, _, nw = Stub.rect(row.npc)
+        local right = nl + math.min(row.npc:GetStringWidth(), nw)
+        if row.way:IsShown() then
+          local wl, _, ww = Stub.rect(row.way)
+          H.truthy(wl + ww <= nl + 0.5, "the button ends before the NPC: " .. row.npc:GetText())
+        end
+        for k = 1, 4 do
+          local c = row.c[k]
+          if c:GetText() ~= "" then
+            local cl, _, cw = Stub.rect(c)
+            H.truthy(right <= cl + cw - c:GetStringWidth() + 0.5, "NPC before column " .. k .. ": " .. row.npc:GetText())
+          end
+        end
+      end
+    end
+  end
+end)
+
+test("the column headings are on the list tabs only, and say what each column is", function()
+  local T05, env = open()
+  H.falsy(T05.UI.head:IsShown(), "not on the overview")
+  for _, key in ipairs({ "quests", "shopping" }) do
+    env.T05CalcDB.tab = key
+    T05.UI:Refresh()
+    local head = T05.UI.head
+    H.truthy(head:IsShown(), key .. " has headings")
+    local labels = {}
+    for k = 1, 4 do labels[k] = head.c[k]:GetText() end
+    H.eq(labels, { "Have", "AH price", "Craft", "Cost" })
+    H.eq(head.way:GetText(), "Way")
+    H.eq(head.npc:GetText(), key == "quests" and "Given by" or "")
+    H.truthy(Stub.within(head, T05.UI.frame), "inside the window")
+  end
+  goTab(T05, "overview")
+  H.falsy(T05.UI.head:IsShown(), "gone again on the overview")
+end)
+
+test("the headings cover the top of the scrolled area, stay put while the rows scroll, and no row starts under them", function()
+  local T05, env = open()
+  for _, key in ipairs({ "quests", "shopping" }) do
+    env.T05CalcDB.tab = key
+    T05.UI:Refresh()
+    T05.UI.scroll:ScrollTo(0)
+    local _, hy, _, hh = Stub.rect(T05.UI.head)
+    local _, sy = Stub.rect(T05.UI.scroll)
+    H.eq(hy, sy, "the headings start at the top of the scrolled area")
+    for _, row in ipairs(T05.UI.rows) do
+      if row:IsShown() then
+        local _, ry = Stub.rect(row)
+        H.truthy(ry >= hy + hh - 0.5, "at the top, no row is under the headings: " .. plainText(row.name:GetText()))
+      end
+    end
+    T05.UI.scroll:ScrollTo(120)
+    local _, hy2 = Stub.rect(T05.UI.head)
+    H.eq(hy2, hy, "the headings do not scroll away")
+  end
+end)
+
+test("a priced section of the shopping list ends in a Total bar, and its header carries no figure", function()
+  local T05, env = open()
+  shoppingTab(T05, env)
+  local rows, i = {}, 0
+  for _, row in ipairs(T05.UI.rows) do if row:IsShown() then rows[#rows + 1] = row end end
+  local report = T05.UI.report
+  local want = { ["Buy at the auction house"] = 0, ["T0 pieces to turn in"] = 0 }
+  for _, e in ipairs(report.items) do if e.src == "ah" then want["Buy at the auction house"] = want["Buy at the auction house"] + (e.total or 0) end end
+  for _, p in ipairs(report.t0) do want["T0 pieces to turn in"] = want["T0 pieces to turn in"] + (p.cost or 0) end
+  local seen = {}
+  for n, row in ipairs(rows) do
+    local name = plainText(row.name:GetText())
+    for title, sum in pairs(want) do
+      if name:find(title, 1, true) == 1 then
+        seen[title] = true
+        H.eq(row.c[4]:GetText(), "", "the header of '" .. title .. "' has no total on it")
+        local j = n + 1                       -- the bar closes the section: the next row that is not an item, piece or gap
+        while rows[j] and rows[j].name:GetText() ~= "Total" and not plainText(rows[j].name:GetText()):find("^Buy ") and rows[j].itemID do j = j + 1 end
+        H.eq(rows[j] and rows[j].name:GetText(), "Total", "a Total bar ends '" .. title .. "'")
+        H.eq(plainText(rows[j].c[4]:GetText()), plainText(T05.Kit.money(sum)), "its total")
+      end
+    end
+  end
+  H.truthy(seen["Buy at the auction house"] and seen["T0 pieces to turn in"], "both sections are there")
+end)
+
+test("what you farm gets no Total bar, because it has no price", function()
+  local T05, env = open()
+  shoppingTab(T05, env)
+  local inFarm, totals = false, 0
+  for _, row in ipairs(T05.UI.rows) do
+    if row:IsShown() then
+      local name = plainText(row.name:GetText())
+      if name:find("Quest items and loot", 1, true) == 1 then inFarm = true end
+      if inFarm and name == "Total" then totals = totals + 1 end
+    end
+  end
+  H.eq(totals, 0)
+end)
+
+---------------------------------------------------------------------------
+-- Farm items: buy/farm when the auction house lists them, and a way button for where to go
+---------------------------------------------------------------------------
+local CORE, ASH, ROD = 21938, 22338, 21939      -- Magma Core (a farm item with a place), Volcanic Ash (one without), Fel Elemental Rod (a vendor's)
+
+local function farmOpen(extra, bind)
+  local probe = Boot.boot({})
+  local prices = allAhPrices(probe, 1000)
+  for id, copper in pairs(extra or {}) do prices[id] = copper end
+  local sent = {}
+  local T05, env = open({ prices = prices, bind = bind or {}, tomtom = sent })
+  return T05, env, sent
+end
+
+test("loot the auction house lists says buy/farm, with the AH's price; loot nobody lists says farm", function()
+  local T05, env = farmOpen({ [CORE] = 5 * G }, { [CORE] = 2 })
+  shoppingTab(T05, env)
+  local core, ash = shownRow(T05, forItem(CORE)), shownRow(T05, forItem(ASH))
+  H.eq(plainText(core.c[4]:GetText()), "buy/farm")
+  H.eq(plainText(core.c[2]:GetText()), "5g", "what the AH asks")
+  H.eq(plainText(ash.c[4]:GetText()), "farm")
+  H.eq(ash.c[2]:GetText(), "")
+  questsTab(T05, env)
+  H.eq(plainText(shownRow(T05, forItem(CORE)).c[4]:GetText()), "buy/farm", "the Quests tab says the same")
+  H.eq(plainText(shownRow(T05, forItem(ASH)).c[4]:GetText()), "farm")
+end)
+
+test("loot that binds when picked up is never called buy/farm, even if a price lingers in the database", function()
+  local T05, env = farmOpen({ [CORE] = 5 * G }, { [CORE] = 1 })
+  shoppingTab(T05, env)
+  H.eq(plainText(shownRow(T05, forItem(CORE)).c[4]:GetText()), "farm")
+end)
+
+test("the farm row's tooltip says it can be bought, and that the price is not in the total", function()
+  local T05, env = farmOpen({ [CORE] = 5 * G }, { [CORE] = 2 })
+  shoppingTab(T05, env)
+  local tip = table.concat(shownRow(T05, forItem(CORE)).tip, "\n")
+  H.truthy(tip:find("buy it, or farm it", 1, true), tip)
+  H.truthy(tip:find("Not counted", 1, true), tip)
+end)
+
+test("a farm item with a known place has a way button, that points TomTom there", function()
+  local T05, env, sent = farmOpen()
+  shoppingTab(T05, env)
+  local core = shownRow(T05, forItem(CORE))
+  H.truthy(core.way:IsShown(), "the button")
+  core.way:Click()
+  H.eq(sent[1], "Burning Steppes 35.7, 56.2 Magma Lord Bokk")
+  H.falsy(shownRow(T05, forItem(ASH)).way:IsShown(), "no point to give for lava pools, so no button")
+  local rod = shownRow(T05, forItem(ROD))
+  H.truthy(rod.way:IsShown(), "a vendor's goods too")
+  rod.way:Click()
+  H.eq(sent[2], "Winterspring 58, 78 Vi'el")
+  questsTab(T05, env)
+  H.truthy(shownRow(T05, forItem(CORE)).way:IsShown(), "on the Quests tab as well")
+end)
+
+test("the way buttons of items sit in the same column as the quests'", function()
+  local T05, env = farmOpen()
+  questsTab(T05, env)
+  local xs = {}
+  for _, row in ipairs(T05.UI.rows) do
+    if row:IsShown() and row.way:IsShown() then xs[#xs + 1] = Stub.rect(row.way) end
+  end
+  H.truthy(#xs > 25, "quests and items have buttons (" .. #xs .. ")")
+  for _, x in ipairs(xs) do H.eq(x, xs[1]) end
+end)
+
+test("an item you already have enough of has no way button, and the tooltip says where the spot comes from", function()
+  local T05, env = farmOpen()
+  T05.UI.frame:Hide()
+  local T05b, envb = open({ owned = { [CORE] = 1 }, tomtom = {} })
+  shoppingTab(T05b, envb)
+  local row = shownRow(T05b, forItem(CORE))
+  H.truthy(row, "the row is still there")
+  H.falsy(row.way:IsShown(), "enough in the bags: nothing to go for")
+  shoppingTab(T05, env)
+  local tip = table.concat(shownRow(T05, forItem(CORE)).way.tip, "\n")
+  H.truthy(tip:find("Magma Lord Bokk", 1, true), tip)
+  local sentinel = shownRow(T05, forItem(21937))
+  H.truthy(table.concat(sentinel.way.tip, "\n"):find("Wowhead", 1, true), "a spot among spawns says it comes from Wowhead's map")
+end)
+
+---------------------------------------------------------------------------
+-- The Sets tab, and the specialization names that lead to it
+---------------------------------------------------------------------------
+local VERSIONS_OF = { DRUID = 4, PALADIN = 3, PRIEST = 2, SHAMAN = 3, WARRIOR = 2, HUNTER = 1, ROGUE = 1, MAGE = 1, WARLOCK = 1 }
+
+local function setsTab(T05, env)
+  env.T05CalcDB.tab = "sets"
+  T05.UI:Refresh()
+end
+
+-- the shown rows that open a version: a bar on the left, and no item
+local function sectionRows(T05)
+  local out = {}
+  for _, row in ipairs(T05.UI.rows) do
+    if row:IsShown() and row.bar:IsShown() and not row.itemID then out[#out + 1] = row end
+  end
+  return out
+end
+
+-- the item rows that follow a row, up to the next section
+local function piecesAfter(T05, section)
+  local out, on = {}, false
+  for _, row in ipairs(T05.UI.rows) do
+    if row:IsShown() then
+      if row == section then on = true
+      elseif on and row.bar:IsShown() then break
+      elseif on and row.itemID then out[#out + 1] = row end
+    end
+  end
+  return out
+end
+
+test("there is a Sets tab", function()
+  local T05 = open()
+  H.truthy(T05.UI.tabButtons.sets, "a button")
+  H.eq(T05.UI.tabButtons.sets.label:GetText(), "Sets")
+  H.truthy(Stub.within(T05.UI.tabButtons.sets, T05.UI.frame), "inside the window")
+  local badge = T05.UI.badge
+  H.falsy(Stub.overlaps(T05.UI.tabButtons.sets, badge), "and clear of the price badge")
+end)
+
+test("the Sets tab has a section for every version of the class, each with its 8 pieces in order", function()
+  local T05, env = open()
+  local D = T05.Data
+  for class, count in pairs(VERSIONS_OF) do
+    T05.viewClass = class
+    setsTab(T05, env)
+    local sections = sectionRows(T05)
+    H.eq(#sections, count, class .. " sections")
+    for n, section in ipairs(sections) do
+      local pieces = piecesAfter(T05, section)
+      H.eq(#pieces, 8, class .. " version " .. n .. " pieces")
+      for i, row in ipairs(pieces) do
+        H.eq(row.itemID, D.versions[class][n][i][1], class .. " version " .. n .. ", slot " .. D.slotOrder[i])
+      end
+      local spec = D.versions[class][n].spec
+      if spec then H.truthy(plainText(section.name:GetText()):find(spec, 1, true), "the section is named " .. spec) end
+    end
+  end
+end)
+
+test("the Sets tab says which pieces you have, and opens at the version you have most of", function()
+  local probe = Boot.boot({})
+  local D = probe.Data
+  local mender = D.versions.DRUID[4]
+  local T05, env = open({ owned = { [mender[1][1]] = 1, [mender[5][1]] = 1 } })
+  goTab(T05, "sets")
+  local sections = sectionRows(T05)
+  local menderSection = sections[4]
+  H.eq(plainText(menderSection.c[4]:GetText()), "2 of 8")
+  H.eq(plainText(sections[1].c[4]:GetText()), "0 of 8")
+  local have = 0
+  for _, row in ipairs(piecesAfter(T05, menderSection)) do
+    if plainText(row.c[1]:GetText()):find("have", 1, true) then have = have + 1 end
+  end
+  H.eq(have, 2, "two ticks")
+  H.truthy(T05.UI.scroll:GetVerticalScroll() > 0, "scrolled down to the fourth version")
+end)
+
+test("another class's Sets show the pieces with no ticks, since none of it is yours", function()
+  local T05, env = open()
+  T05.viewClass = "MAGE"
+  setsTab(T05, env)
+  local sections = sectionRows(T05)
+  H.eq(#sections, 1)
+  H.eq(sections[1].c[4]:GetText(), "")
+  for _, row in ipairs(piecesAfter(T05, sections[1])) do H.eq(row.c[1]:GetText(), "") end
+end)
+
+test("hovering a piece on the Sets tab shows the item itself, and what it replaces", function()
+  local T05, env = open()
+  setsTab(T05, env)
+  local row = piecesAfter(T05, sectionRows(T05)[1])[1]
+  Stub.fire(row, "OnEnter")
+  H.eq(env.GameTooltip.__itemID, row.itemID)
+  local text = Stub.tooltipText(env.GameTooltip)
+  H.truthy(text:find("Replaces", 1, true) and text:find("stage 1", 1, true), text)
+end)
+
+test("the Sets columns are headed, and nothing on the tab runs into its figures", function()
+  local T05, env = open()
+  setsTab(T05, env)
+  local labels = {}
+  for k = 1, 4 do labels[k] = T05.UI.head.c[k]:GetText() end
+  H.eq(labels, { "Have", "Slot", "Stage", "" })
+  H.eq(T05.UI.head.name:GetText(), "Piece")
+  for _, row in ipairs(T05.UI.rows) do
+    if row:IsShown() then
+      local nl, _, nw = Stub.rect(row.name)
+      for k = 1, 4 do
+        local c = row.c[k]
+        if c:GetText() ~= "" then
+          local cl, _, cw = Stub.rect(c)
+          H.truthy(nl + math.min(row.name:GetStringWidth(), nw) <= cl + cw - c:GetStringWidth() + 0.5, row.name:GetText())
+        end
+      end
+    end
+  end
+end)
+
+test("on Classic Era the Sets tab shows the Classic pieces as the one set there is", function()
+  local T05, env = open({ forever = false })
+  local D = T05.Data
+  setsTab(T05, env)
+  local sections = sectionRows(T05)
+  H.eq(#sections, 1)
+  local pieces = piecesAfter(T05, sections[1])
+  H.eq(#pieces, 8)
+  for i, row in ipairs(pieces) do H.eq(row.itemID, D.sets.DRUID[D.slotOrder[i]][2]) end
+end)
+
+test("the Quests tab shows each specialization as a button, in the order the game lists them", function()
+  local T05, env = open()
+  questsTab(T05, env)
+  local note = shownRow(T05, named("Reward by specialization"))
+  local labels = {}
+  for _, chip in ipairs(note.chips) do if chip:IsShown() then labels[#labels + 1] = chip.label:GetText() end end
+  H.eq(labels, { "Feline", "Astral", "Guardian", "Mender" })
+  local previous
+  for _, chip in ipairs(note.chips) do
+    if chip:IsShown() then
+      local l, _, w = Stub.rect(chip)
+      if previous then H.truthy(l >= previous + 1, "the buttons do not overlap") end
+      previous = l + w
+      H.truthy(Stub.within(chip, note), "and stay on their row")
+    end
+  end
+end)
+
+test("hovering a specialization shows that version's pieces, with a tick on the ones you have", function()
+  local probe = Boot.boot({})
+  local mender = probe.Data.versions.DRUID[4]
+  local T05, env = open({ owned = { [mender[1][1]] = 1 } })
+  questsTab(T05, env)
+  local note = shownRow(T05, named("Reward by specialization"))
+  Stub.fire(note.chips[4], "OnEnter")
+  local text = Stub.tooltipText(env.GameTooltip)
+  H.truthy(text:find("Mender", 1, true) and text:find("Restoration", 1, true), text)
+  for _, piece in ipairs(mender) do H.truthy(text:find(T05:ItemName(piece[1]), 1, true), "lists " .. piece[2]) end
+  H.falsy(text:find(T05:ItemName(probe.Data.versions.DRUID[1][1][1]), 1, true), "and none of another version's")
+  H.truthy(text:find("Sets tab", 1, true), "and says where to see more")
+  local _, ticks = text:gsub("ReadyCheck%-Ready", "")
+  H.eq(ticks, 1, "one tick: the one piece you have")
+  local T05b, envb = open()
+  questsTab(T05b, envb)
+  Stub.fire(shownRow(T05b, named("Reward by specialization")).chips[4], "OnEnter")
+  H.falsy(Stub.tooltipText(envb.GameTooltip):find("ReadyCheck%-Ready"), "no ticks when you have none of it")
+end)
+
+test("clicking a specialization opens the Sets tab at that version", function()
+  local T05, env = open()
+  questsTab(T05, env)
+  local note = shownRow(T05, named("Reward by specialization"))
+  note.chips[3]:Click()
+  H.eq(env.T05CalcDB.tab, "sets")
+  local sections = sectionRows(T05)
+  H.truthy(plainText(sections[3].name:GetText()):find("Guardian", 1, true))
+  H.truthy(T05.UI.scroll:GetVerticalScroll() > 0, "scrolled to it")
+  -- it opened at the third version: the first one is above, out of sight
+  local _, hy, _, hh = Stub.rect(T05.UI.head)
+  local _, third = Stub.rect(sections[3])
+  H.truthy(third >= hy + hh - 0.5 and third < hy + hh + 40, "the Guardian version starts right under the headings (" .. third .. " vs " .. hy + hh .. ")")
+end)
+
+test("a class with one version has no specialization buttons, and a class that chooses has them in every stage", function()
+  local T05, env = open()
+  T05.viewClass = "HUNTER"
+  questsTab(T05, env)
+  H.falsy(shownRow(T05, named("Reward by specialization")), "Hunter has nothing to choose")
+  T05.viewClass = "PALADIN"
+  questsTab(T05, env)
+  local n = 0
+  for _, row in ipairs(T05.UI.rows) do
+    if row:IsShown() and row.name:GetText():find("Reward by specialization", 1, true) then
+      n = n + 1
+      local labels = {}
+      for _, chip in ipairs(row.chips) do if chip:IsShown() then labels[#labels + 1] = chip.label:GetText() end end
+      H.eq(labels, { "Merciful", "Radiant", "Divine Will" })
+    end
+  end
+  H.truthy(n >= 1, "the note is shown (" .. n .. ")")
+end)
+
+test("the specialization buttons go when a row is reused for something else", function()
+  local T05, env = open()
+  questsTab(T05, env)
+  local note = shownRow(T05, named("Reward by specialization"))
+  H.truthy(note.chips[1]:IsShown())
+  goTab(T05, "shopping")
+  for _, row in ipairs(T05.UI.rows) do
+    if row:IsShown() then
+      for _, chip in ipairs(row.chips) do H.falsy(chip:IsShown(), "a leftover button on '" .. row.name:GetText() .. "'") end
+    end
+  end
+end)
+
+test("the Overview counts Forever's pieces as the pieces you have", function()
+  local probe = Boot.boot({})
+  local D = probe.Data
+  local T05 = open({ owned = { [D.versions.DRUID[1][1][1]] = 1, [D.versions.DRUID[3][2][1]] = 1 } })
+  H.truthy(T05.UI.ov.progress:GetText():find("2 of 8 T0.5 pieces", 1, true), T05.UI.ov.progress:GetText())
+end)
+
+---------------------------------------------------------------------------
+-- What a reused row must not keep from the tab before, and the headings' wheel
+---------------------------------------------------------------------------
+test("a row reused on another tab keeps no way button, NPC or specialization button from the one before", function()
+  local T05, env = open({ tomtom = {} })
+  questsTab(T05, env)
+  local sawWay, sawNpc, sawChip = false, false, false
+  for _, row in ipairs(T05.UI.rows) do
+    if row:IsShown() then
+      sawWay = sawWay or row.way:IsShown()
+      sawNpc = sawNpc or row.npc:GetText() ~= ""
+      for _, chip in ipairs(row.chips) do sawChip = sawChip or chip:IsShown() end
+    end
+  end
+  H.truthy(sawWay and sawNpc and sawChip, "the Quests tab has all three")
+  for _, key in ipairs({ "sets", "shopping" }) do
+    goTab(T05, key)
+    for _, row in ipairs(T05.UI.rows) do
+      if row:IsShown() then
+        local isItem = row.itemID and plainText(row.name:GetText())
+        H.eq(row.npc:GetText(), "", key .. ": no NPC left on '" .. plainText(row.name:GetText()) .. "'")
+        for _, chip in ipairs(row.chips) do H.falsy(chip:IsShown(), key .. ": a specialization button left behind") end
+        if key == "sets" then H.falsy(row.way:IsShown(), "sets: a way button left behind on '" .. plainText(row.name:GetText()) .. "'") end
+      end
+    end
+  end
+end)
+
+test("the mouse wheel over the column headings scrolls the rows, as over the rows", function()
+  local T05, env = open()
+  goTab(T05, "quests")
+  T05.UI.scroll:ScrollTo(0)
+  Stub.fire(T05.UI.head, "OnMouseWheel", -1)
+  H.truthy(T05.UI.scroll:GetVerticalScroll() > 0, "scrolled down")
+  local down = T05.UI.scroll:GetVerticalScroll()
+  Stub.fire(T05.UI.head, "OnMouseWheel", 1)
+  H.truthy(T05.UI.scroll:GetVerticalScroll() < down, "and back up")
+end)
+
+test("a tooltip left open by a button that has gone with its rows is closed when the window refreshes", function()
+  local T05, env = open({ tomtom = {} })
+  questsTab(T05, env)
+  local note = shownRow(T05, named("Reward by specialization"))
+  Stub.fire(note.chips[1], "OnEnter")
+  H.truthy(env.GameTooltip:IsShown(), "the specialization's tooltip is open")
+  goTab(T05, "shopping")                    -- the button is not on this tab any more
+  H.falsy(env.GameTooltip:IsShown(), "so its tooltip goes too")
+end)
+
+test("a version's piece shows the T0.5 mark on the Quests tab, and another class's Sets show no ticks even for what you own", function()
+  local probe = Boot.boot({})
+  local D = probe.Data
+  local belt = D.versions.DRUID[1][2][1]                 -- Feline's belt: stage 2 is the belt and the gloves, so it is not done yet
+  local T05, env = open({ owned = { [belt] = 1 } })
+  questsTab(T05, env)
+  local row = shownRow(T05, forItem(D.sets.DRUID.WAIST[1]))
+  H.truthy(row, "the Tier 0 belt is listed under its quest")
+  H.truthy(plainText(row.c[1]:GetText()):find("T0.5", 1, true), "it is already upgraded: " .. row.c[1]:GetText())
+  -- planning a Mage while holding Mage pieces on a Druid: they are not the Mage's progress
+  local mage = D.versions.MAGE[1][1][1]
+  local T052, env2 = open({ owned = { [mage] = 1 } })
+  T052.viewClass = "MAGE"
+  env2.T05CalcDB.tab = "sets"
+  T052.UI:Refresh()
+  for _, row in ipairs(T052.UI.rows) do
+    if row:IsShown() and row.itemID then H.eq(row.c[1]:GetText(), "", "no tick on a class you are only planning") end
   end
 end)

@@ -35,6 +35,20 @@ D.slotNames = {
 	CHEST = INVTYPE_CHEST or "Chest",
 }
 
+-- Where the Tier 0 (Dungeon Set 1) pieces drop, by slot: whatever the class, the piece of a slot comes from the same place. (Wowhead's guide
+-- lists them for the Warrior set, "Battlegear of Valor", and the other classes' sets drop from the same bosses; read 2026-11-30.)
+-- short: the one line the Overview's piece cards have room for; bind: what the guide says it binds as (the game's own word wins).
+D.t0Source = {
+	WRIST = { bind = "BoE", short = "LBRS trash", boss = "trash mobs", where = "Lower Blackrock Spire" },
+	WAIST = { bind = "BoE", short = "LBRS/Strat trash", boss = "trash mobs", where = "Lower Blackrock Spire and Stratholme" },
+	HANDS = { bind = "BoE", short = "Ramstein · Strat", boss = "Ramstein the Gorger", where = "Stratholme, the undead side" },
+	FEET = { bind = "BoP", short = "Kirtonos · Scholo", boss = "Kirtonos the Herald", where = "Scholomance" },
+	LEGS = { bind = "BoP", short = "Rivendare · Strat", boss = "Baron Rivendare", where = "Stratholme, the undead side" },
+	SHOULDER = { bind = "BoP", short = "Rend · UBRS", boss = "Warchief Rend Blackhand", where = "Upper Blackrock Spire" },
+	HEAD = { bind = "BoP", short = "Gandling · Scholo", boss = "Darkmaster Gandling", where = "Scholomance" },
+	CHEST = { bind = "BoP", short = "Drakkisath · UBRS", boss = "General Drakkisath", where = "Upper Blackrock Spire" },
+}
+
 -- Pieces: [slot] = { T0 (Dungeon Set 1), T0.5 (Dungeon Set 2) }
 -- quests[stage] = class quest that trades in the T0 pieces (A = Alliance, H = Horde)
 D.sets = {
@@ -94,7 +108,7 @@ D.sets = {
 	},
 }
 
--- Items. src: "ah" = buyable on the AH, "vendor" = fixed-price NPC, "farm" = quest item / loot you collect
+-- Items. src: "ah" = buyable on the AH, "vendor" = fixed-price NPC, "farm" = quest item / loot you collect (way = a key of D.npcWay: where to go)
 -- craft = recipe { {itemID, quantity}, ... } for 1 item (buy vs. craft comparison)
 D.items = {
 	-- Samples (stage 1): depends on faction
@@ -107,12 +121,12 @@ D.items = {
 	-- yield = items produced per craft (2 in Forever according to Wowhead)
 	[13423] = { n = "Stonescale Oil", src = "ah", craft = { { 13422, 1 }, { 3372, 1 } }, yield = D.isForever and 2 or 1 },
 	[22338] = { n = "Volcanic Ash", src = "farm", where = "Lava pools in Burning Steppes (quest active)" },
-	[21937] = { n = "Scorched Ectoplasm", src = "farm", where = "Southwind ghosts, Silithus (distiller placed)" },
-	[21936] = { n = "Frozen Ectoplasm", src = "farm", where = "Lakeside Highborne, Winterspring (distiller placed)" },
+	[21937] = { n = "Scorched Ectoplasm", src = "farm", way = "SCORCHED", where = "Southwind ghosts, Silithus (distiller placed)" },
+	[21936] = { n = "Frozen Ectoplasm", src = "farm", way = "FROZEN", where = "Lakeside Highborne, Winterspring (distiller placed)" },
 	[21935] = { n = "Stable Ectoplasm", src = "farm", where = "Banshees/ghosts, Eastern Plaguelands (distiller placed)" },
 	[9061]  = { n = "Goblin Rocket Fuel", src = "ah", where = "Distiller fuel (Mux gives you 8)" },
-	[21938] = { n = "Magma Core", src = "farm", where = "Magma Lord Bokk, Burning Steppes" },
-	[21939] = { n = "Fel Elemental Rod", src = "vendor", price = 40 * G, where = "Vi'el, southern Winterspring (40g)" },
+	[21938] = { n = "Magma Core", src = "farm", way = "BOKK", where = "Magma Lord Bokk, Burning Steppes" },
+	[21939] = { n = "Fel Elemental Rod", src = "vendor", way = "VIEL", price = 40 * G, where = "Vi'el, southern Winterspring (40g)" },
 
 	-- Stage 3
 	[11371] = { n = "Dark Iron Bar", src = "ah", craft = { { 11370, 8 } } },
@@ -131,10 +145,10 @@ D.items = {
 	[279415] = { n = "Ash of Asharell", src = "farm",
 		where = "Executor Asharell (level 62 elite), cave in southern Burning Steppes - loot for the whole group" },
 	[22014] = { n = "Hallowed Brazier", src = "vendor", price = "BRAZIER", where = "Argent Dawn Quartermaster (Honored required)" },
-	[22226] = { n = "Druidical Remains", src = "farm", where = "Hive'Regal, Silithus" },
-	[22227] = { n = "Starbreeze Village Relic", src = "farm", where = "Frostmaul Giants, southern Winterspring" },
-	[22228] = { n = "Brilliant Sword of Zealotry", src = "farm", where = "Tyr's Hand, Eastern Plaguelands" },
-	[22229] = { n = "Soul Ashes of the Banished", src = "farm", where = "Isle of Purgation, Hillsbrad Foothills" },
+	[22226] = { n = "Druidical Remains", src = "farm", way = "HIVEREGAL", where = "Hive'Regal, Silithus" },
+	[22227] = { n = "Starbreeze Village Relic", src = "farm", way = "STARBREEZE", where = "Frostmaul Giants, southern Winterspring" },
+	[22228] = { n = "Brilliant Sword of Zealotry", src = "farm", way = "PRAETORIAN", where = "Tyr's Hand, Eastern Plaguelands" },
+	[22229] = { n = "Soul Ashes of the Banished", src = "farm", way = "PURGATION", where = "Isle of Purgation, Hillsbrad Foothills" },
 	[22094] = { n = "Bloodkelp", src = "farm", where = "Naga on Alcaz Island, Dustwallow Marsh" },
 	[22138] = { n = "Blackrock Bracer", src = "farm", where = "Orcs in Blackrock Spire (lower/upper)" },
 	[13512] = { n = "Flask of Supreme Power", src = "ah", craft = { { 13463, 30 }, { 13465, 10 }, { 13468, 1 }, { 8925, 1 } } },
@@ -181,11 +195,21 @@ D.npc = {
 	ANTHION = "Anthion Harmon (Stratholme entrance, ghost)",
 	FALRIN = "Falrin Treeshaper (library, Dire Maul West)",
 	BODLEY = "Bodley (Blackrock Mountain, ghost)",
+	-- Not quest givers: places to go for what you farm or buy (see D.npcWay)
+	VIEL = "Vi'el (southern Winterspring)",
+	BOKK = "Magma Lord Bokk (Burning Steppes)",
+	SCORCHED = "Tortured Sentinels and Druids (Silithus)",
+	FROZEN = "Anguished Highborne (Winterspring)",
+	STARBREEZE = "Frostmaul Giants (Frostwhisper Gorge, Winterspring)",
+	HIVEREGAL = "Hive'Regal mobs (Silithus)",
+	PRAETORIAN = "Scarlet Praetorians (Tyr's Hand, Eastern Plaguelands)",
+	PURGATION = "Purgation Isle mobs (Hillsbrad Foothills)",
 }
 
 -- Where each NPC stands: the /way lines in Wowhead Forever's guide to this chain ("How to Acquire Tier 0.5 Dungeon Sets in Forever"). A zone,
 -- and x and y in percent, as TomTom's /way takes them. Falrin and Bodley stand inside dungeons, where the map has no point to give (Wowhead
 -- gives none either), so they say where they are instead.
+local SPAWN = "a spot among their spawns, from Wowhead's map"
 D.npcWay = {
 	FACTION = {
 		A = { zone = "Ironforge", x = 44, y = 51, note = "in the throne room" },
@@ -193,6 +217,18 @@ D.npcWay = {
 	},
 	MUX = { zone = "Tanaris", x = 50, y = 27 },
 	ANTHION = { zone = "Eastern Plaguelands", x = 31, y = 12.8 },
+	-- Wowhead's guide gives these two as /way lines too
+	VIEL = { zone = "Winterspring", x = 58, y = 78 },
+	BOKK = { zone = "Burning Steppes", x = 35.7, y = 56.2 },
+	-- The rest are loot from many mobs, so there is no one place: each is the spawn nearest the middle of where Wowhead's NPC map puts
+	-- those mobs (read 2026-11-30), somewhere in the right area to start. Not given: what drops from any mob of a zone (the samples),
+	-- from lava pools (Volcanic Ash), across all of Eastern Plaguelands (Stable Ectoplasm), or inside a dungeon.
+	SCORCHED = { zone = "Silithus", x = 61.8, y = 52.4, note = SPAWN },
+	FROZEN = { zone = "Winterspring", x = 53.6, y = 43.2, note = SPAWN },
+	STARBREEZE = { zone = "Winterspring", x = 61.8, y = 68.6, note = SPAWN },
+	HIVEREGAL = { zone = "Silithus", x = 61.6, y = 84.6, note = SPAWN },
+	PRAETORIAN = { zone = "Eastern Plaguelands", x = 85.8, y = 83, note = SPAWN },
+	PURGATION = { zone = "Hillsbrad Foothills", x = 16, y = 81, note = SPAWN },
 }
 D.npcInside = {
 	FALRIN = "inside Dire Maul, in the library",
@@ -321,14 +357,89 @@ D.classComponents = {
 	SHAMAN = { 22229, 22226 }, WARLOCK = { 22227, 22229 }, WARRIOR = { 22226, 22227 },
 }
 
--- Forever: set versions offered at each turn-in (chosen by specialization)
-D.specVersions = {
-	DRUID = "Feline, Astral, Guardian, Mender",
-	PALADIN = "Merciful, Radiant, Divine Will",
-	PRIEST = "Dawn, Twilight",
-	SHAMAN = "Relief's, Eruption's, Impact's",
-	WARRIOR = "Immoveable, Unstoppable",
+-- Forever: the Tier 0.5 pieces are not the Classic items above. At each turn-in the game offers one version of the piece per
+-- specialization (from the second turn-in on, a box named after the version), each with its own item. So each class has D.versions[class], a
+-- list of versions in the order the game's guides give them: { spec = the version's name, role = who it is for, then the 8 pieces as
+-- { item id, name } in D.slotOrder }. A class with one version (Hunter, Rogue, Mage, Warlock) has a single entry. The item ids and names are
+-- from Wowhead Forever's item search; which specialization a version is for, from the stats of its pieces on ForeverDB and from ForG's
+-- guide (read 2026-11-30). Not here, because Forever's own set items are not the ones the quests give: each class has a second block of
+-- eight pieces named "Wrists", "Waist", "Shoulders", "Legs", "Helm", "Gloves", "Boots", "Chest", which ForeverDB calls Season of Discovery
+-- items the game left untouched: 226815-226822 Druid, 226845-226852 Rogue, 226873-226880 Warrior, 226897-226904 Hunter, 226921-226928
+-- Warlock, 226937-226944 Mage, 226961-226968 Priest, 226993-227000 Paladin, 227033-227040 Shaman (tests/test_data.lua keeps them out).
+D.slotIndex = {}
+for i, slot in ipairs(D.slotOrder) do D.slotIndex[slot] = i end
+
+local VERSIONS = {
+	DRUID = { name = "Feralheart %s",
+		{ spec = "Feline", role = "Feral DPS", { 226788, "Bands" }, { 226789, "Girdle" }, { 226793, "Fists" }, { 226794, "Walkers" },
+			{ 226791, "Trousers" }, { 226790, "Epaulets" }, { 226792, "Cap" }, { 226795, "Tunic" } },
+		{ spec = "Astral", role = "Balance", { 226775, "Wraps" }, { 226772, "Sash" }, { 226777, "Hands" }, { 226774, "Galoshes" },
+			{ 226779, "Kilt" }, { 226778, "Spaulders" }, { 226773, "Cowl" }, { 226776, "Vest" } },
+		{ spec = "Guardian", role = "Feral tank", { 226796, "Wristguards" }, { 226797, "Waistguard" }, { 226802, "Grips" }, { 226803, "Treads" },
+			{ 226799, "Legguards" }, { 226798, "Pauldrons" }, { 226801, "Faceguard" }, { 226804, "Armor" } },
+		{ spec = "Mender", role = "Restoration", { 226782, "Bindings" }, { 226780, "Cord" }, { 226784, "Gauntlets" }, { 226781, "Sandals" },
+			{ 226787, "Pants" }, { 226785, "Mantle" }, { 226786, "Headdress" }, { 226783, "Embrace" } },
+	},
+	PALADIN = { name = "Soulforge %s",
+		{ spec = "Merciful", role = "Holy", { 226977, "Bindings" }, { 226978, "Cord" }, { 226982, "Fists" }, { 226983, "Treads" },
+			{ 226980, "Leggings" }, { 226979, "Epaulets" }, { 226981, "Crown" }, { 226984, "Embrace" } },
+		{ spec = "Radiant", role = "Retribution", { 226970, "Bracers" }, { 226971, "Belt" }, { 226975, "Gauntlets" }, { 226974, "Warboots" },
+			{ 226972, "Legplates" }, { 226969, "Spaulders" }, { 226976, "Greathelm" }, { 226973, "Breastplate" } },
+		{ spec = "Divine Will", role = "Protection", { 226985, "Wristguards" }, { 226986, "Waistguard" }, { 226990, "Handguards" }, { 226991, "Sabatons" },
+			{ 226988, "Legguards" }, { 226987, "Pauldrons" }, { 226989, "Faceguard" }, { 226992, "Chestguards" } },
+	},
+	PRIEST = { name = "Virtuous %s",
+		{ spec = "Dawn", role = "Healer", { 226949, "Bracers" }, { 226948, "Belt" }, { 226950, "Mitts" }, { 226952, "Sandals" },
+			{ 226946, "Skirt" }, { 226951, "Mantle" }, { 226947, "Crown" }, { 226945, "Robe" } },
+		{ spec = "Twilight", role = "Shadow", { 226953, "Wraps" }, { 226954, "Cord" }, { 226958, "Hands" }, { 226959, "Slippers" },
+			{ 226956, "Leggings" }, { 226955, "Epaulets" }, { 226957, "Cowl" }, { 226960, "Gown" } },
+	},
+	SHAMAN = { name = "%s of The Five Thunders",
+		{ spec = "Relief's", role = "Restoration", { 227009, "Bracers" }, { 227010, "Sash" }, { 227014, "Grasp" }, { 227015, "Greaves" },
+			{ 227012, "Leggings" }, { 227011, "Mantle" }, { 227013, "Crown" }, { 227016, "Tunic" } },
+		{ spec = "Eruption's", role = "Elemental", { 227001, "Bindings" }, { 227008, "Cord" }, { 227006, "Gauntlets" }, { 227007, "Slippers" },
+			{ 227005, "Kilt" }, { 227003, "Pauldrons" }, { 227002, "Coif" }, { 227004, "Vest" } },
+		{ spec = "Impact's", role = "Enhancement", { 227017, "Bands" }, { 227018, "Girdle" }, { 227022, "Fists" }, { 227023, "Treads" },
+			{ 227020, "Legplates" }, { 227019, "Spaulders" }, { 227021, "Face" }, { 227024, "Chain" } },
+	},
+	WARRIOR = { name = "%s of Heroism",
+		{ spec = "Immoveable", role = "Protection", { 226865, "Wristguards" }, { 226866, "Waistguard" }, { 226870, "Handguards" }, { 226871, "Sabatons" },
+			{ 226868, "Legguards" }, { 226867, "Pauldrons" }, { 226869, "Faceguard" }, { 226872, "Chestguard" } },
+		{ spec = "Unstoppable", role = "Melee DPS", { 226863, "Bracers" }, { 226864, "Belt" }, { 226861, "Gauntlets" }, { 226857, "Battleboots" },
+			{ 226859, "Legplates" }, { 226858, "Spaulders" }, { 226860, "Crown" }, { 226862, "Breastplate" } },
+	},
+	HUNTER = { name = "Beastmaster's %s",
+		{ spec = "Pursuer's", role = "Ranged DPS", { 226885, "Bindings" }, { 226888, "Belt" }, { 226883, "Gauntlets" }, { 226881, "Treads" },
+			{ 226882, "Pants" }, { 226884, "Mantle" }, { 226887, "Cap" }, { 226886, "Tunic" } },
+	},
+	ROGUE = { name = "Darkmantle %s",
+		{ spec = "Thrill's", role = "Melee DPS", { 226830, "Bracers" }, { 226832, "Belt" }, { 226828, "Grips" }, { 226831, "Footpads" },
+			{ 226827, "Pants" }, { 226826, "Spaulders" }, { 226829, "Cap" }, { 226825, "Tunic" } },
+	},
+	MAGE = { name = "Sorcerer's %s",
+		{ { 226929, "Bindings" }, { 226934, "Belt" }, { 226930, "Gauntlets" }, { 226931, "Sandals" },
+			{ 226933, "Leggings" }, { 226936, "Mantle" }, { 226935, "Crown" }, { 226932, "Robes" } },
+	},
+	WARLOCK = { name = "Deathmist %s",
+		{ spec = "Corrupted", role = "Ranged DPS", { 226907, "Bracers" }, { 226905, "Belt" }, { 226911, "Wraps" }, { 226908, "Sandals" },
+			{ 226910, "Leggings" }, { 226912, "Mantle" }, { 226909, "Mask" }, { 226906, "Robe" } },
+	},
 }
+
+D.versions = {}          -- class -> the versions (empty on Classic Era, which has only the items in D.sets)
+D.versionNames = {}      -- item id -> name, for when the game has not told us yet
+if D.isForever then
+	for class, list in pairs(VERSIONS) do
+		D.versions[class] = {}
+		for i, v in ipairs(list) do
+			D.versions[class][i] = v
+			for _, piece in ipairs(v) do
+				piece[2] = string.format(list.name, piece[2])
+				D.versionNames[piece[1]] = piece[2]
+			end
+		end
+	end
+end
 
 -- Classic only: optional materials to summon the Duke of Cynders yourself (stage 4)
 D.dukeExtras = {

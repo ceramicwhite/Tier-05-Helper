@@ -68,7 +68,7 @@ local function scenarios()
     flagQuests(D, "DRUID", "A", 1, done)
     -- A Supernatural Device is in the log, The Ectoplasmic Distiller is finished and waiting to be handed in
     out.mid = { class = "DRUID", faction = "Alliance", names = names, prices = p, bind = b, owned = owned, done = done, age = 1,
-      log = { [8922] = "active", [8921] = "ready" }, tomtom = {} }
+      log = { [8922] = "active", [8921] = "ready" }, tomtom = {}, atr = {}, ahOpen = true }
   end
 
   -- late
@@ -253,7 +253,7 @@ for _, tag in ipairs({ "mid", "late", "classic", "none" }) do
   if opts.view then T05.viewClass, T05.viewFaction = opts.view.class, opts.view.faction end
   T05.UI:Toggle()
   local normalHeight = T05.UI.frame:GetHeight()
-  for _, tab in ipairs({ "overview", "quests", "shopping" }) do
+  for _, tab in ipairs({ "overview", "quests", "shopping", "sets" }) do
     env.T05CalcDB.tab = tab
     T05.UI.frame:SetHeight(normalHeight)
     T05.UI:Refresh()

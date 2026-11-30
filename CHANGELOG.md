@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.5.0
+
+- **A Sets tab.** It shows every Tier 0.5 piece of the class on show, with a section for each version the game offers, so a Druid sees Feline, Astral, Guardian and Mender, each with its eight pieces. Each piece says its slot and the stage that gives it, shows a tick when you have it, and has the game's own tooltip with its stats when you hover it. The tab opens at the version you have the most pieces of.
+- On the Quests tab, "Reward by specialization" now has each specialization as a small button. Hover one to see that version's pieces (a tick on the ones you have), click it to open the Sets tab at that version.
+- **WoW Forever's own Tier 0.5 pieces are recognised.** The game gives a version of each piece with an item of its own, not the Classic item the addon looked for, so "0 of 8 T0.5 pieces" stayed at zero and a stage you had already finished was not noticed. Every version's pieces now count as the piece, and a bank visit remembers them.
+- The Quests tab's columns line up: the way buttons are in one column, the NPC who gives the quest in the next, and the figures after them. Their headings stay at the top while you scroll: Have, AH price, Craft, Cost.
+- The Shopping list shows each priced section's total in a bar at the bottom of the section, instead of in its header.
+- Loot that the auction house lists says **buy/farm**, with the AH price, instead of only farm. It is still not counted in the total, since you can farm it. Loot that binds when picked up, and quest items, still say farm.
+- **Waypoints for what you farm.** Magma Core (Magma Lord Bokk), the Fel Elemental Rod (Vi'el), the Scorched and Frozen Ectoplasm, Druidical Remains, the Starbreeze Village Relic, the Brilliant Sword of Zealotry and the Soul Ashes of the Banished have a way button too. Bokk's and Vi'el's points are the ones Wowhead's guide gives; the others are a spot among the mobs' spawns on Wowhead's map. Items with no one place (the samples, Volcanic Ash, Stable Ectoplasm, anything inside a dungeon) have none.
+- On the Overview, a T0 piece you do not have and cannot buy (Bind on Pickup) says where it drops on its card, for example "Rivendare · Strat", and its tooltip names the boss and the dungeon.
+- The big figure on the Overview is gold and silver in text, as everywhere else. The game's coin pictures came out blurred and far larger than the digits.
+
+## 0.4.0
+
+- The Shopping list tab has two buttons. **Search the AH for all of it** searches the auction house, in Auctionator's Shopping tab, for everything you still have to buy, all at once, with the amounts you need (the auction house must be open). **Save as Auctionator list** saves the same list in Auctionator as "T0.5 Calc", replacing the last one, to run whenever you are at the auction house. An item that is cheaper to craft is searched for as its reagents, and the Bind on Equip T0 pieces you do not have are on the list when "Buy missing T0 pieces on the AH" is on. Both use Auctionator's own documented search and shopping list calls.
+
 ## 0.3.0
 
 - Quests are marked as the game marks them: a gold **!** on the first quest you can pick up, a grey **?** while it is in your log, a gold **?** once it is finished and ready to hand in, and a check mark when it is turned in. The Overview's next step wears the same mark. (The first quest used to show a ? from the start, which looked like a finished one.)

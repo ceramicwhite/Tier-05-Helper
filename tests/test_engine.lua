@@ -8,7 +8,7 @@ local G = 10000 -- one gold, in copper
 
 -- opts.prices: item id -> copper (the Auctionator stub); opts.ahtg: the AHTG_DB global of Auction House To Go; opts.faction: the
 -- player's faction group; opts.bind: item id -> bind type (1 BoP, 2 BoE); opts.owned: item id -> count; opts.standing: reputation
--- reaction; opts.class: the player's class token; opts.done: set of quest ids turned in; opts.log, opts.oldLog: the quest log (see below); opts.tomtom: a table that collects TomTom's /way commands; opts.chat: a table that collects chat lines; opts.tsm: item id -> copper from TradeSkillMaster; opts.classic: load as a Classic Era client, where the Duke of Cynders still exists, instead of WoW Forever.
+-- reaction; opts.class: the player's class token; opts.done: set of quest ids turned in; opts.names: item id -> name, for items the game has loaded; opts.atr: collects what is sent to Auctionator's search and shopping lists; opts.ahOpen: the auction house is open; opts.log, opts.oldLog: the quest log (see below); opts.tomtom: a table that collects TomTom's /way commands; opts.chat: a table that collects chat lines; opts.tsm: item id -> copper from TradeSkillMaster; opts.classic: load as a Classic Era client, where the Duke of Cynders still exists, instead of WoW Forever.
 local function load(opts)
   opts = opts or {}
   local env = setmetatable({
@@ -32,8 +32,9 @@ local function load(opts)
     -- name, link, quality, item level, min level, type, subtype, stack, equip slot, icon, sell price, class, subclass, bind type
     GetItemInfo = function(id)
       local bind = (opts.bind or {})[id]
-      if bind == nil then return nil end
-      return "Item " .. id, "|cff0070dd|Hitem:" .. id .. "|h[Item " .. id .. "]|h|r", 3, 60, 0, "Armor", "Cloth", 1, "", 134400, 0, 4, 1, bind
+      local name = (opts.names or {})[id]
+      if bind == nil and name == nil then return nil end
+      return name or ("Item " .. id), "|cff0070dd|Hitem:" .. id .. "|h[Item " .. id .. "]|h|r", 3, 60, 0, "Armor", "Cloth", 1, "", 134400, 0, 4, 1, bind
     end,
     time = function() return 1577836800 + 5010 * 86400 end, -- 2020-01-01 plus 5010 days: Auctionator's day 5010
     AHTG_DB = opts.ahtg,
@@ -41,12 +42,27 @@ local function load(opts)
       if source == "dbminbuyout" then return opts.tsm[tonumber(key:match("^i:(%d+)$"))] end
     end } or nil,
   }, { __index = _G })
-  if opts.prices then
+  if opts.prices or opts.atr then
     env.Auctionator = { API = { v1 = {
-      GetAuctionPriceByItemID = function(_, id) return opts.prices[id] end,
+      GetAuctionPriceByItemID = function(_, id) return (opts.prices or {})[id] end,
       GetAuctionAgeByItemID = function() return 2 end,
     } } }
+    if opts.atr then                          -- opts.atr: a table that collects what is sent to Auctionator's search and lists
+      local atr = opts.atr
+      atr.searches, atr.lists = {}, {}
+      local v1 = env.Auctionator.API.v1
+      v1.MultiSearchAdvanced = function(caller, terms)
+        if atr.refuse then error("Auction house is not open") end
+        atr.searches[#atr.searches + 1] = { caller = caller, terms = terms }
+      end
+      v1.ConvertToSearchString = function(_, term) return '"' .. term.searchString .. '";;' .. (term.quantity or 0) end
+      v1.CreateShoppingList = function(caller, name, strings)
+        if atr.refuse then error("a list could not be made") end
+        atr.lists[#atr.lists + 1] = { caller = caller, name = name, strings = strings }
+      end
+    end
   end
+  if opts.ahOpen then env.AuctionFrame = { IsShown = function() return true end } end
   if opts.tomtom then env.SlashCmdList.TOMTOM_WAY = function(msg) opts.tomtom[#opts.tomtom + 1] = msg end end
   if opts.tomtomZones then env.TomTom = { NameToMapId = opts.tomtomZones } end   -- TomTom's table of zone names and map ids
   local T05 = {}
@@ -310,8 +326,26 @@ test("an owned T0 piece costs nothing, and pieces nobody lists are counted as un
   local res = T05:Compute("DRUID", "A", { useInv = true, useProgress = false, ahOnly = true, buyT0 = true })
   H.truthy(t0row(res, head).have)
   H.eq(res.t0Gold, 0, "already owned")
-  -- eight pieces: one owned, one Bind on Pickup, six whose bind type the game has not told us and that nobody lists
-  H.eq(res.t0Unpriced, 6)
+  -- eight pieces: one owned, one Bind on Pickup, and six that nobody lists and whose bind type the game has not told us: Wowhead's guide
+  -- says three of those (boots, legs, shoulders) are Bind on Pickup, which nobody sells, so only the other three (bracers, belt, gloves) are unpriced
+  H.eq(res.t0Unpriced, 3)
+  H.eq(t0row(res, piece(base, "FEET")).bind, "BoP", "boots: the guide's word, since the game has not said")
+  H.eq(t0row(res, piece(base, "WRIST")).bind, "BoE")
+  H.truthy(t0row(res, piece(base, "WRIST")).boe)
+end)
+
+test("what the game says a piece binds as wins over the guide, and a listing shows a piece is not Bind on Pickup", function()
+  local base = load()
+  local feet, wrist = piece(base, "FEET"), piece(base, "WRIST")
+  local T05 = load({ bind = { [feet] = 2, [wrist] = 1 }, prices = { [feet] = 50 * G } })
+  local res = T05:Compute("DRUID", "A", { useInv = false, useProgress = false, buyT0 = true })
+  H.eq(t0row(res, feet).bind, "BoE", "the game says Bind on Equip for the boots, whatever the guide says")
+  H.eq(t0row(res, feet).price, 50 * G)
+  H.eq(t0row(res, wrist).bind, "BoP", "and Bind on Pickup for the bracers")
+  local listed = load({ prices = { [feet] = 50 * G } })          -- the game has not loaded the boots, but the AH lists them
+  local row = t0row(listed:Compute("DRUID", "A", { useInv = false, useProgress = false, buyT0 = true }), feet)
+  H.eq(row.price, 50 * G)
+  H.falsy(row.bind, "a listing is not the guide's word: it shows they can be bought")
 end)
 
 test("the stages' prices add up to the total, and each stage counts its quests", function()
@@ -497,4 +531,209 @@ test("when TomTom knows the zone's map id, that is what it is handed, so no name
   H.truthy(T05:SetWaypoint("ANTHION", "A"))      -- two maps of that name: the name is left for TomTom to sort out
   H.eq(sent, { "#1455 44, 51 Deliana", "#1446 50, 27 Mux Manascrambler", "Eastern Plaguelands 31, 12.8 Anthion Harmon" })
   H.eq(T05:WaypointCommand("FACTION", "A"), "Ironforge 44, 51 Deliana", "what is shown to a person stays the name")
+end)
+
+---------------------------------------------------------------------------
+-- A shopping list for Auctionator: everything still to buy, searched all at once
+---------------------------------------------------------------------------
+local SCRATCH_BUY = { useInv = false, useProgress = false, ahOnly = false, buyT0 = true }
+
+local function termsByName(terms)
+  local out = {}
+  for _, t in ipairs(terms) do out[t.searchString] = t end
+  return out
+end
+
+test("the shopping list is every AH item still to buy, by exact name and how many", function()
+  local base = load()
+  local T05 = load({ prices = allAtPrice(base, 1000) })           -- every AH item at one price: nothing is cheaper to craft... see below
+  local res = T05:Compute("DRUID", "A", { useInv = false, useProgress = false, ahOnly = true, buyT0 = false })
+  local terms, skipped = T05:ShoppingTerms(res)
+  local by = termsByName(terms)
+  H.truthy(by["Greater Eternal Essence"], "a list item by its name")
+  H.eq(by["Greater Eternal Essence"].quantity, 4)
+  H.eq(by["Greater Eternal Essence"].isExact, true)
+  H.eq(skipped, 0)
+  for _, t in ipairs(terms) do H.truthy(t.quantity >= 1, t.searchString) end
+  H.falsy(by["Fel Elemental Rod"], "a vendor item is not on the AH")
+  H.falsy(by["Volcanic Ash"], "loot is not on the AH")
+end)
+
+test("what you already own is not on the list", function()
+  local base = load()
+  local T05 = load({ prices = allAtPrice(base, 1000), owned = { [16203] = 4 } })
+  local res = T05:Compute("DRUID", "A", { useInv = true, useProgress = false, ahOnly = true, buyT0 = false })
+  H.falsy(termsByName((T05:ShoppingTerms(res)))["Greater Eternal Essence"], "all four are in the bags")
+end)
+
+test("an item that is cheaper to craft is searched for as its reagents, in the amounts the crafts need", function()
+  local names = { [12360] = "Arcanite Bar", [14227] = "Ironweb Spider Silk" }
+  local prices = { [16006] = 500 * G, [12360] = 10 * G, [14227] = 10 * G }     -- the converter, and its two reagents
+  local T05 = load({ prices = prices, names = names })
+  local res = T05:Compute("DRUID", "A", SCRATCH_BUY)
+  local by = termsByName((T05:ShoppingTerms(res)))
+  H.falsy(by["Delicate Arcanite Converter"], "crafting it is cheaper, so the finished item is not searched for")
+  H.eq(by["Arcanite Bar"].quantity, 1)
+  H.eq(by["Ironweb Spider Silk"].quantity, 1)
+  -- with AH prices only, the finished item is what is wanted
+  local only = T05:Compute("DRUID", "A", { useInv = false, useProgress = false, ahOnly = true, buyT0 = false })
+  local by2 = termsByName((T05:ShoppingTerms(only)))
+  H.truthy(by2["Delicate Arcanite Converter"], "AH prices only: the finished item")
+  H.falsy(by2["Arcanite Bar"])
+end)
+
+test("a craft that makes two at a time is rounded up: ten oils are five crafts", function()
+  local names = { [13422] = "Stonescale Eel", [3372] = "Leaded Vial" }
+  local prices = { [13423] = 90 * G, [13422] = 1 * G, [3372] = 1 * G }
+  local T05 = load({ prices = prices, names = names })
+  local res = T05:Compute("DRUID", "A", SCRATCH_BUY)
+  local by = termsByName((T05:ShoppingTerms(res)))
+  H.eq(by["Stonescale Eel"].quantity, 5, "ten Stonescale Oil at two a craft")
+  H.falsy(by["Stonescale Oil"])
+end)
+
+test("an item whose name the game has not loaded yet is left out, and counted", function()
+  local T05 = load({ prices = { [16006] = 500 * G, [12360] = 10 * G, [14227] = 10 * G } })   -- the reagents' names are not known
+  local res = T05:Compute("DRUID", "A", SCRATCH_BUY)
+  local terms, skipped = T05:ShoppingTerms(res)
+  H.truthy(skipped >= 2, "the two reagents with no name: " .. skipped)
+  for _, t in ipairs(terms) do H.falsy(t.searchString:find("^Item %d+$"), "a made-up name") end
+end)
+
+test("the Bind on Equip T0 pieces you do not have are on the list, when buying them on the AH is on", function()
+  local base = load()
+  local head, chest = base.Data.sets.DRUID.HEAD[1], base.Data.sets.DRUID.CHEST[1]
+  local T05 = load({ names = { [head] = "Wildheart Cowl", [chest] = "Wildheart Vest" }, bind = { [head] = 2, [chest] = 1 } })
+  local res = T05:Compute("DRUID", "A", SCRATCH_BUY)
+  local by = termsByName((T05:ShoppingTerms(res)))
+  H.eq(by["Wildheart Cowl"].quantity, 1)
+  H.falsy(by["Wildheart Vest"], "a Bind on Pickup piece cannot be bought")
+  local off = T05:Compute("DRUID", "A", { useInv = false, useProgress = false, buyT0 = false })
+  H.falsy(termsByName((T05:ShoppingTerms(off)))["Wildheart Cowl"], "turned off: the pieces are left to loot")
+end)
+
+test("searching the auction house sends Auctionator the whole list in one go", function()
+  local atr = {}
+  local chat = {}
+  local T05 = load({ prices = { [16203] = 12 * G }, atr = atr, ahOpen = true, chat = chat })
+  local res = T05:Compute("DRUID", "A", { useInv = false, useProgress = false, ahOnly = true, buyT0 = false })
+  H.truthy(T05:SearchAH(res))
+  H.eq(#atr.searches, 1, "one search, for everything")
+  H.eq(atr.searches[1].caller, "T05Calc")
+  H.truthy(termsByName(atr.searches[1].terms)["Greater Eternal Essence"])
+  H.truthy(table.concat(chat, "\n"):find("Searching the auction house", 1, true))
+end)
+
+test("with the auction house closed, or no Auctionator, the search says what is missing and asks for nothing", function()
+  local atr, chat = {}, {}
+  local T05 = load({ prices = {}, atr = atr, chat = chat })                      -- Auctionator, but the auction house is shut
+  local res = T05:Compute("DRUID", "A", SCRATCH_BUY)
+  H.falsy(T05:SearchAH(res))
+  H.eq(#atr.searches, 0)
+  H.truthy(table.concat(chat, "\n"):find("Open the auction house", 1, true), table.concat(chat, "\n"))
+  local chat2 = {}
+  local bare = load({ chat = chat2 })
+  H.falsy(bare:SearchAH(bare:Compute("DRUID", "A", SCRATCH_BUY)))
+  H.truthy(table.concat(chat2, "\n"):find("Auctionator", 1, true))
+end)
+
+test("Auctionator refusing the search is reported, not raised", function()
+  local atr, chat = { refuse = true }, {}
+  local T05 = load({ prices = { [16203] = 12 * G }, atr = atr, ahOpen = true, chat = chat })
+  local res = T05:Compute("DRUID", "A", { useInv = false, useProgress = false, ahOnly = true, buyT0 = false })
+  H.falsy(T05:SearchAH(res))
+  H.truthy(table.concat(chat, "\n"):find("refused", 1, true), table.concat(chat, "\n"))
+end)
+
+test("saving makes an Auctionator shopping list called T0.5 Calc, with or without the auction house open", function()
+  local atr, chat = {}, {}
+  local T05 = load({ prices = { [16203] = 12 * G }, atr = atr, chat = chat })       -- the auction house is shut
+  local res = T05:Compute("DRUID", "A", { useInv = false, useProgress = false, ahOnly = true, buyT0 = false })
+  H.truthy(T05:SaveShoppingList(res))
+  H.eq(#atr.lists, 1)
+  H.eq(atr.lists[1].name, "T0.5 Calc")
+  H.eq(atr.lists[1].caller, "T05Calc")
+  local found
+  for _, s in ipairs(atr.lists[1].strings) do if s:find("Greater Eternal Essence", 1, true) then found = s end end
+  H.eq(found, '"Greater Eternal Essence";;4', "the search string Auctionator's own converter made, with the amount")
+  H.truthy(table.concat(chat, "\n"):find("T0.5 Calc", 1, true))
+end)
+
+test("a list Auctionator cannot make is reported, not raised", function()
+  local atr, chat = { refuse = true }, {}
+  local T05 = load({ prices = {}, atr = atr, chat = chat })
+  H.falsy(T05:SaveShoppingList(T05:Compute("DRUID", "A", SCRATCH_BUY)))
+  H.truthy(#chat > 0)
+end)
+
+test("loot the auction house lists can be bought instead of farmed, unless it binds when picked up", function()
+  local core, relic = 21938, 22338     -- Magma Core (priced below), Volcanic Ash (no listing)
+  local T05 = load({ prices = { [core] = 5 * G }, bind = { [core] = 2 } })
+  local res = T05:Compute("DRUID", "A", { useInv = false, useProgress = false })
+  local function item(id) for _, e in ipairs(res.items) do if e.id == id then return e end end end
+  H.eq(item(core).src, "farm", "still something you collect")
+  H.truthy(item(core).buyable, "but it has an AH price")
+  H.falsy(item(relic).buyable, "nothing listed, nothing to buy")
+  H.eq(item(core).total, nil, "and the price is not counted: you can farm it")
+
+  local bop = load({ prices = { [core] = 5 * G }, bind = { [core] = 1 } })
+  for _, e in ipairs(bop:Compute("DRUID", "A", { useInv = false, useProgress = false }).items) do
+    if e.id == core then H.falsy(e.buyable, "a Bind on Pickup item is never sold") end
+  end
+  local quest = load({ prices = { [core] = 5 * G }, bind = { [core] = 4 } })
+  for _, e in ipairs(quest:Compute("DRUID", "A", { useInv = false, useProgress = false }).items) do
+    if e.id == core then H.falsy(e.buyable, "nor is a quest item") end
+  end
+  local unknown = load({ prices = { [core] = 5 * G } })
+  for _, e in ipairs(unknown:Compute("DRUID", "A", { useInv = false, useProgress = false }).items) do
+    if e.id == core then H.truthy(e.buyable, "the game has not loaded the item, but the AH does list it") end
+  end
+end)
+
+-- WoW Forever gives its own version of each Tier 0.5 piece (see D.versions); a player who owns one of those has the piece.
+test("a Tier 0.5 piece is owned in any version the game gives, and as the Classic item", function()
+  local D = load().Data
+  local felineWrist = D.versions.DRUID[1][1][1]
+  local mender = D.versions.DRUID[4]
+  local T05 = load({ owned = { [felineWrist] = 1, [mender[2][1]] = 1 } })
+  H.truthy(T05:Has05("DRUID", "WRIST"), "the Feline bracers")
+  H.truthy(T05:Has05("DRUID", "WAIST"), "the Mender belt")
+  H.falsy(T05:Has05("DRUID", "HEAD"))
+  H.eq(#T05:Pieces05("DRUID", "WRIST"), 5, "the Classic item and four versions")
+  local classic = load({ owned = { [D.sets.DRUID.HEAD[2]] = 1 } })
+  H.truthy(classic:Has05("DRUID", "HEAD"), "the Classic item still counts")
+  H.falsy(classic:Has05("DRUID", "CHEST"))
+  H.eq(T05:ComputeProgress("DRUID", "A", true).owned, 2, "the pieces counted on the overview")
+end)
+
+test("owning the version of a stage's pieces marks that stage's class quest done", function()
+  local D = load().Data
+  local T05 = load({ owned = { [D.versions.DRUID[2][1][1]] = 1 } })     -- the Astral bracers: stage 1 is only the bracers
+  local prog = T05:ComputeProgress("DRUID", "A", true)
+  H.truthy(prog.done[1][1], "stage 1's quest")
+  H.falsy(prog.done[2][1], "stage 2 has not begun")
+end)
+
+test("the pieces of every version are tracked, so a bank visit remembers them", function()
+  local T05 = load()
+  local tracked = {}
+  for _, id in ipairs(T05:TrackedItems()) do tracked[id] = true end
+  for class, versions in pairs(T05.Data.versions) do
+    for _, v in ipairs(versions) do
+      for _, piece in ipairs(v) do H.truthy(tracked[piece[1]], class .. ": " .. piece[2]) end
+    end
+  end
+end)
+
+test("on Classic Era the Tier 0.5 piece is the Classic item only", function()
+  local T05 = load({ classic = true })
+  H.eq(#T05:Pieces05("DRUID", "WRIST"), 1)
+  H.eq(T05:ItemName(226788), "Item 226788", "a Forever item means nothing on Classic")
+end)
+
+test("a version's piece has its name before the game has told us, and the game's own name after", function()
+  local T05 = load()
+  H.eq(T05:ItemName(226788), "Feralheart Bands")
+  local named = load({ names = { [226788] = "Feralheart Bänder" } })
+  H.eq(named:ItemName(226788), "Feralheart Bänder")
 end)

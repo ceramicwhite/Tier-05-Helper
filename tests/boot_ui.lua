@@ -27,6 +27,7 @@ end
 -- opts: class ("DRUID"), faction ("Alliance"), prices (item id -> copper), bind (item id -> 1 BoP / 2 BoE), owned (id -> count),
 -- done (set of quest ids flagged as turned in), forever (default true), saved (T05CalcDB to start from), noAuctionator, ahtg,
 -- tsm (id -> copper), uncached (the game has not loaded any item yet), standing (reputation reaction), log (quest id -> "active"/"ready"),
+-- atr (collects what is sent to Auctionator's search and lists), ahOpen (the auction house is open),
 -- tomtom (a table that collects the /way lines TomTom is handed), libs (library name -> library, for LibStub)
 function M.boot(opts)
   opts = opts or {}
@@ -79,7 +80,15 @@ function M.boot(opts)
       GetAuctionAgeByItemID = function() return opts.age or 1 end,
       RegisterForDBUpdate = function() end,
     } } }
+    if opts.atr then                         -- opts.atr: collects what is sent to Auctionator's search and shopping lists
+      local atr, v1 = opts.atr, env.Auctionator.API.v1
+      atr.searches, atr.lists = {}, {}
+      v1.MultiSearchAdvanced = function(caller, terms) atr.searches[#atr.searches + 1] = { caller = caller, terms = terms } end
+      v1.ConvertToSearchString = function(_, term) return '"' .. term.searchString .. '";;' .. (term.quantity or 0) end
+      v1.CreateShoppingList = function(caller, name, strings) atr.lists[#atr.lists + 1] = { caller = caller, name = name, strings = strings } end
+    end
   end
+  if opts.ahOpen then env.AuctionFrame = { IsShown = function() return true end } end
   env.AHTG_DB = opts.ahtg
   env.time = function() return 1577836800 + 5010 * 86400 end
   -- opts.libs: library name -> the library, for LibStub (LibDataBroker-1.1, LibDBIcon-1.0)

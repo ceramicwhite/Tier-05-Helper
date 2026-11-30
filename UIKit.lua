@@ -80,7 +80,7 @@ Kit.fonts = {
 }
 
 ---------------------------------------------------------------------------
--- Money: 3,214g 52s, in gold and silver letters (coin icons in the big number)
+-- Money: 3,214g 52s, in gold and silver letters
 ---------------------------------------------------------------------------
 local function comma(n)
 	local s = tostring(floor(n))
@@ -102,15 +102,16 @@ function Kit.money(copper)
 	return table.concat(out, " ")
 end
 
--- The headline figure: the same, with the game's coin icons
+-- The headline figure: gold and silver only, in the number's own large type. (The game's coin textures are small pictures: blown up
+-- to the size of this figure they come out blurred and far bigger than the digits, so the letters do the job, as everywhere else.)
 function Kit.moneyBig(copper)
 	local c = floor((copper or 0) + 0.5)
 	local g, s = floor(c / 10000), floor((c % 10000) / 100)
-	local gold = "|TInterface\\MoneyFrame\\UI-GoldIcon:26:26:4:-1|t"
-	local silver = "|TInterface\\MoneyFrame\\UI-SilverIcon:20:20:4:-1|t"
-	if g >= 1000 or (g > 0 and s == 0) then return comma(g) .. gold end
-	if g > 0 then return comma(g) .. gold .. " " .. s .. silver end
-	return s .. silver
+	local gold = Kit.paint(comma(g), C.gold) .. Kit.paint("g", C.copper)
+	local silver = Kit.paint(s, C.silver) .. Kit.paint("s", C.faint)
+	if g >= 1000 or (g > 0 and s == 0) then return gold end
+	if g > 0 then return gold .. " " .. silver end
+	return silver
 end
 
 ---------------------------------------------------------------------------

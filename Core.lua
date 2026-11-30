@@ -4,7 +4,7 @@ local ADDON, T05 = ...
 local D = T05.Data
 local CALLER = "T05Calc"
 
-T05.version = "0.3.0"
+T05.version = "0.5.0"
 
 ---------------------------------------------------------------------------
 -- API compatibility (Classic Era / SoD / Hardcore / Anniversary)
@@ -86,7 +86,7 @@ function T05:ItemName(id)
 	if name then return name, link end
 	if API.RequestItem then safe(API.RequestItem, id) end
 	local info = D.items[id]
-	return (info and info.n) or ("Item " .. id), nil
+	return (info and info.n) or D.versionNames[id] or ("Item " .. id), nil
 end
 
 -- 0 poor ... 5 legendary once the game has told us about the item, else nil
@@ -107,6 +107,11 @@ function T05:TrackedItems()
 	for id in pairs(D.items) do add(id) end
 	for _, set in pairs(D.sets) do
 		for _, slot in ipairs(D.slotOrder) do add(set[slot][1]); add(set[slot][2]) end
+	end
+	for _, versions in pairs(D.versions) do
+		for _, v in ipairs(versions) do
+			for _, piece in ipairs(v) do add(piece[1]) end
+		end
 	end
 	self._tracked = t
 	return t
@@ -142,6 +147,21 @@ end
 function T05:HasItem(id)
 	if (self:Count(id)) > 0 then return true end
 	return safe(API.IsEquipped, id) and true or false
+end
+
+-- The items that are the Tier 0.5 piece of a slot: the Classic one, and on WoW Forever each version's own (the game gives those).
+function T05:Pieces05(class, slot)
+	local ids = { D.sets[class][slot][2] }
+	for _, v in ipairs(D.versions[class] or {}) do ids[#ids + 1] = v[D.slotIndex[slot]][1] end
+	return ids
+end
+
+-- Whether the player has the Tier 0.5 piece of a slot, in any version. Second value: which item it is.
+function T05:Has05(class, slot)
+	for _, id in ipairs(self:Pieces05(class, slot)) do
+		if self:HasItem(id) then return true, id end
+	end
+	return false
 end
 
 ---------------------------------------------------------------------------
@@ -463,7 +483,7 @@ function T05:ComputeProgress(class, faction, own)
 			-- already owns every T0.5 piece of the stage » stage done
 			local all = true
 			for _, slot in ipairs(D.stages[e.s].slots) do
-				if not self:HasItem(set[slot][2]) then all = false end
+				if not self:Has05(class, slot) then all = false end
 			end
 			flagged = all
 		end
@@ -477,7 +497,7 @@ function T05:ComputeProgress(class, faction, own)
 		prog.stageDone[s] = prog.done[s][#stage.quests] and true or false
 	end
 	for _, slot in ipairs(D.slotOrder) do
-		if self:HasItem(set[slot][2]) then prog.owned = prog.owned + 1 end
+		if self:Has05(class, slot) then prog.owned = prog.owned + 1 end
 	end
 	return prog
 end
@@ -499,7 +519,7 @@ function T05:Compute(class, faction, opts)
 
 	local res = { class = class, faction = faction, own = own, prog = prog,
 		questGold = 0, vendorGold = 0, ahBuy = 0, ahBest = 0, unpriced = 0, oldestAge = nil,
-		t0Gold = 0, t0Unpriced = 0, items = {}, t0 = {}, stages = {} }
+		t0Gold = 0, t0Unpriced = 0, buyT0 = opts.buyT0 and true or false, items = {}, t0 = {}, stages = {} }
 
 	for s, stage in ipairs(D.stages) do
 		for qi, q in ipairs(stage.quests) do
@@ -516,6 +536,12 @@ function T05:Compute(class, faction, opts)
 						p.boe = (p.bind == "BoE")
 						-- A Bind on Pickup piece cannot be on the AH. Anything else gets the price it has there, if any.
 						if p.bind ~= "BoP" then p.price, p.priceSrc, p.age = self:AHPrice(t0id) end
+						-- The game has not loaded the item, so it has not said what it binds as, and nobody listed it: what Wowhead's guide says
+						-- of that slot (a listing would have shown it is not Bind on Pickup).
+						if not p.bind and not p.price and D.t0Source[slot] then
+							p.bind = D.t0Source[slot].bind
+							p.boe = (p.bind == "BoE")
+						end
 						if p.price and p.age and (not res.oldestAge or p.age > res.oldestAge) then res.oldestAge = p.age end
 						if not p.have then
 							if p.price then
@@ -546,6 +572,15 @@ function T05:Compute(class, faction, opts)
 			stage = firstStage[id], where = info.where, order = rankOf[id] }
 		local unit, usrc, age = self:UnitPrice(id)
 		e.unit, e.unitSrc, e.age = unit, usrc, age
+		-- Loot or a quest item that the auction house has a price for can be bought instead of farmed. (One that binds when picked up, or
+		-- is a quest item, is never listed; the price is not counted in the total either way, since you can farm it.)
+		if info.src == "farm" then
+			local price, psrc, page = self:AHPrice(id)
+			local bind = price and self:BindType(id)
+			if price and bind ~= "BoP" and bind ~= "Quest" then
+				e.buyable, e.listPrice, e.listSrc, e.listAge = true, price, psrc, page
+			end
+		end
 		if info.craft then
 			e.craft, e.craftParts, e.craftNpc, e.craftMissing, e.craftYield = self:CraftPrice(id)
 		end
@@ -712,6 +747,135 @@ function T05:PrintQuests()
 		end
 	end
 	self:Print(string.format("%d of %d turned in. A quest you have finished but see as [ ] has an id this addon does not know: tell its title.", done, total))
+end
+
+---------------------------------------------------------------------------
+-- Auctionator: everything still to buy, as one list searched all at once
+---------------------------------------------------------------------------
+local LIST_NAME = "T0.5 Calc"
+
+-- An item's name as the auction house searches for it: the game's, once it has loaded the item, else the one in the data.
+function T05:SearchName(id)
+	local ok, name = pcall(API.GetItemInfo, id)
+	if ok and type(name) == "string" and name ~= "" then return name end
+	local info = D.items[id]
+	return info and info.n or nil
+end
+
+-- What to search the auction house for to finish the report r: { searchString, quantity, isExact } for each item, and how many items
+-- were left out because the game has not told us their name yet. An item that is cheaper to craft is searched for as its reagents
+-- (and a reagent that is cheaper to craft as its own), in the amounts the crafts need; vendor items and loot are not on the auction
+-- house. The T0 pieces you do not have are included when the report counts them (they cannot be bought if they are Bind on Pickup).
+function T05:ShoppingTerms(r)
+	local want, order = {}, {}
+	local function add(id, qty)
+		if not want[id] then want[id] = 0; order[#order + 1] = id end
+		want[id] = want[id] + qty
+	end
+	local function need(id, qty, craft, depth)
+		local info = D.items[id]
+		if craft and info and info.craft and depth < 3 then
+			local crafts = math.ceil(qty / (info.yield or 1))
+			for _, part in ipairs(info.craft) do
+				local rid, rqty = part[1], part[2]
+				local rinfo = D.items[rid]
+				if not (rinfo and rinfo.src == "npc") then          -- a vial from a vendor is not on the auction house
+					local _, isNpc, viaCraft = self:ReagentPrice(rid, depth + 1)
+					if not isNpc then need(rid, rqty * crafts, viaCraft, depth + 1) end
+				end
+			end
+		else
+			add(id, qty)
+		end
+	end
+	for _, e in ipairs(r.items) do
+		if e.src == "ah" and e.missing > 0 then need(e.id, e.missing, e.bestSrc == "craft", 0) end
+	end
+	if r.buyT0 then
+		for _, p in ipairs(r.t0) do
+			if not p.have and p.bind ~= "BoP" then add(p.t0, 1) end
+		end
+	end
+	local terms, skipped = {}, 0
+	for _, id in ipairs(order) do
+		local name = self:SearchName(id)
+		if name and not name:find("[;^\"]") then       -- Auctionator refuses a name with these in it
+			terms[#terms + 1] = { searchString = name, quantity = want[id], isExact = true }
+		else
+			skipped = skipped + 1
+		end
+	end
+	return terms, skipped
+end
+
+-- The same test Auctionator makes: its window is open, whichever kind of auction house this client has
+function T05:AuctionHouseOpen()
+	if AuctionHouseFrame and AuctionHouseFrame:IsShown() then return true end
+	return AuctionFrame ~= nil and AuctionFrame:IsShown() and true or false
+end
+
+local function atrApi(name)
+	local v1 = Auctionator and Auctionator.API and Auctionator.API.v1
+	return v1 and type(v1[name]) == "function" and v1[name] or nil
+end
+
+function T05:CanSearchAH() return atrApi("MultiSearchAdvanced") ~= nil end
+function T05:CanSaveList() return atrApi("CreateShoppingList") ~= nil and atrApi("ConvertToSearchString") ~= nil end
+
+local function skippedNote(skipped)
+	return skipped > 0 and string.format(" %d more have no name the game has loaded yet: try again in a moment.", skipped) or ""
+end
+
+-- Searches the auction house for the whole list at once (Auctionator's multi-search; the auction house must be open)
+function T05:SearchAH(r)
+	local search = atrApi("MultiSearchAdvanced")
+	if not search then
+		self:Print("This needs Auctionator (a version with its search API). Install or update it.")
+		return false
+	end
+	if not self:AuctionHouseOpen() then
+		self:Print("Open the auction house first, then try again.")
+		return false
+	end
+	local terms, skipped = self:ShoppingTerms(r)
+	if #terms == 0 then
+		self:Print("There is nothing to search for." .. skippedNote(skipped))
+		return false
+	end
+	local ok, err = pcall(search, CALLER, terms)
+	if not ok then
+		self:Print("Auctionator refused the search: " .. tostring(err))
+		return false
+	end
+	self:Print(string.format("Searching the auction house for %d items.%s", #terms, skippedNote(skipped)))
+	return true
+end
+
+-- Saves the list in Auctionator, under the name "T0.5 Calc" (replacing the last one), to run at the auction house whenever
+function T05:SaveShoppingList(r)
+	local convert, create = atrApi("ConvertToSearchString"), atrApi("CreateShoppingList")
+	if not (convert and create) then
+		self:Print("This needs Auctionator (a version with its shopping list API). Install or update it.")
+		return false
+	end
+	local terms, skipped = self:ShoppingTerms(r)
+	if #terms == 0 then
+		self:Print("There is nothing to put in a list." .. skippedNote(skipped))
+		return false
+	end
+	local strings = {}
+	for _, term in ipairs(terms) do
+		local ok, s = pcall(convert, CALLER, term)
+		if ok and type(s) == "string" then strings[#strings + 1] = s end
+	end
+	local ok, err = pcall(create, CALLER, LIST_NAME, strings)
+	if not ok then
+		self:Print("Auctionator could not make the list: " .. tostring(err))
+		return false
+	end
+	self:Print(string.format("Saved the Auctionator shopping list \"%s\" with %d items (it replaces the last one). It is in Auctionator's Shopping tab at the auction house.%s",
+		LIST_NAME, #strings, skippedNote(skipped)))
+	return true
 end
 
 function T05:PrintList()
@@ -899,6 +1063,7 @@ ev:SetScript("OnEvent", function(_, event, arg1)
 	elseif event == "AUCTION_HOUSE_SHOW" then
 		-- while the AH is open, re-read prices regularly (scan in progress)
 		T05:HookAuctionator()
+		T05:RequestRefresh()            -- and let the window's search button know the auction house is open
 		if T05.ahTicker then T05.ahTicker:Cancel() end
 		if C_Timer.NewTicker then
 			T05.ahTicker = C_Timer.NewTicker(5, function() T05:RequestRefresh() end)

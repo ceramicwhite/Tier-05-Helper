@@ -1,41 +1,65 @@
--- T05Calc - Interface: window with Summary / Quests / Items tabs
+-- T05Calc - Interface: the window. A header (the set, and the class and faction being planned), three tabs, and a footer of switches.
+--   Overview       the number that matters, where the gold goes, the route through the four stages, the next step, the T0 pieces
+--   Quests         every quest of the chain with what it asks for
+--   Shopping list  everything still to buy, grouped by where you buy it
 
 local ADDON, T05 = ...
-local D = T05.Data
-local API = T05.API
+local D, API, Kit = T05.Data, T05.API, T05.Kit
+local C, F = Kit.C, Kit.fonts
+local paint, money = Kit.paint, Kit.money
 
 local UI = {}
 T05.UI = UI
 
-local WIDTH, HEIGHT = 900, 580
-local ROW_H = 18
-local CONTENT_W = WIDTH - 52
+local floor, max, min = math.floor, math.max, math.min
 
-local ICON_OK   = "|TInterface\\RaidFrame\\ReadyCheck-Ready:14:14|t"
-local ICON_NO   = "|TInterface\\RaidFrame\\ReadyCheck-NotReady:14:14|t"
-local ICON_WAIT = "|TInterface\\RaidFrame\\ReadyCheck-Waiting:14:14|t"
-local DOT       = "|cff777777·|r"
+local W, H = 800, 700
+local PAD = 16
+local CW = W - PAD - 26                      -- width of what scrolls
+local SCROLL_TOP, SCROLL_BOTTOM = 152, 50    -- where the scrolled area starts, and the space under it
+local OVERVIEW_H = 490                   -- at least this tall; taller when the notes under the T0 pieces run to several lines
+local NOTES_Y = 458
 
-local GREEN, ORANGE, GREY, GOLD, WHITE = "|cff40ff40", "|cffffa040", "|cff9d9d9d", "|cffffd100", "|cffffffff"
+local ICON_OK, ICON_WAIT = "Interface\\RaidFrame\\ReadyCheck-Ready", "Interface\\RaidFrame\\ReadyCheck-Waiting"
+local TICK = "|T" .. ICON_OK .. ":14:14|t"
 
 local TABS = {
-	{ key = "summary", label = "Summary" },
+	{ key = "overview", label = "Overview" },
 	{ key = "quests", label = "Quests" },
-	{ key = "items", label = "Items" },
+	{ key = "shopping", label = "Shopping list" },
 }
+local LEGACY_TAB = { summary = "overview", items = "shopping" } -- names used before 0.1.0
+
+local function currentTab()
+	local tab = LEGACY_TAB[T05CalcDB.tab] or T05CalcDB.tab
+	for _, t in ipairs(TABS) do
+		if t.key == tab then return tab end
+	end
+	return "overview"
+end
+
+local function stageName(title) return (title:gsub("^Stage %d+ %- ", "")) end
+
+-- A stage's price tag: with "+" when something in it has no price yet (so it is at least that), "?" when nothing has
+local function stageCost(st)
+	if st.unpriced and st.unpriced > 0 then
+		return st.cost > 0 and (money(st.cost) .. paint("+", C.amber)) or paint("?", C.amber)
+	end
+	return money(st.cost)
+end
+
+local function haveText(have, need)
+	return paint(have .. "/" .. need, have >= need and C.green or C.amber)
+end
 
 ---------------------------------------------------------------------------
--- Rows (reused)
+-- Tooltips for rows
 ---------------------------------------------------------------------------
-local function rowOnEnter(self)
+local function rowEnter(self)
 	if not (self.itemID or self.tip) then return end
 	GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
 	if self.itemID then
-		if GameTooltip.SetItemByID then
-			GameTooltip:SetItemByID(self.itemID)
-		else
-			GameTooltip:SetHyperlink("item:" .. self.itemID)
-		end
+		if GameTooltip.SetItemByID then GameTooltip:SetItemByID(self.itemID) else GameTooltip:SetHyperlink("item:" .. self.itemID) end
 		if self.tip then
 			GameTooltip:AddLine(" ")
 			for _, l in ipairs(self.tip) do GameTooltip:AddLine(l, 1, 1, 1, true) end
@@ -45,11 +69,15 @@ local function rowOnEnter(self)
 		for i = 2, #self.tip do GameTooltip:AddLine(self.tip[i], 1, 1, 1, true) end
 	end
 	GameTooltip:Show()
+	if self.hl then self.hl:SetColorTexture(1, 1, 1, 0.06) end
 end
 
-local function rowOnLeave() GameTooltip:Hide() end
+local function rowLeave(self)
+	GameTooltip:Hide()
+	if self.hl then self.hl:SetColorTexture(1, 1, 1, 0) end
+end
 
-local function rowOnClick(self)
+local function rowClick(self)
 	if self.itemID and IsShiftKeyDown() then
 		local _, link = API.GetItemInfo(self.itemID)
 		local insert = ChatEdit_InsertLink or (ChatFrameUtil and ChatFrameUtil.InsertLink)
@@ -57,102 +85,205 @@ local function rowOnClick(self)
 	end
 end
 
+local function ageText(age)
+	if not age then return "" end
+	if age == 0 then return " (today)" end
+	return string.format(" (%d day%s old)", age, age == 1 and "" or "s")
+end
+
+-- What an item row's tooltip says under the item itself
+local function priceTip(e)
+	local tip = {}
+	if e.where then tip[#tip + 1] = paint("Where: ", C.gold) .. e.where end
+	tip[#tip + 1] = string.format("Required %d  ·  owned %d  ·  missing %d", e.need, e.have, e.missing)
+	if e.src == "ah" then
+		if e.unit then
+			tip[#tip + 1] = (e.unitSrc or "AH") .. ": " .. T05.PlainMoney(e.unit) .. ageText(e.age)
+		else
+			tip[#tip + 1] = paint("No AH price. Run an Auctionator scan.", C.amber)
+		end
+		if e.craft then
+			tip[#tip + 1] = "Crafting: " .. T05.PlainMoney(e.craft) .. " each" .. (e.craftNpc and " + a vendor vial" or "")
+				.. ((e.craftYield or 1) > 1 and string.format(" (%d per craft)", e.craftYield) or "")
+			for _, p in ipairs(e.craftParts) do
+				local name = T05:ItemName(p.id)
+				tip[#tip + 1] = p.npc and string.format("   %dx %s (vendor)", p.qty, name)
+					or string.format("   %dx %s at %s%s", p.qty, name, T05.PlainMoney(p.unit), p.crafted and " (crafted)" or "")
+			end
+		elseif D.items[e.id] and D.items[e.id].craft then
+			tip[#tip + 1] = paint("Crafting: a reagent has no price.", C.faint)
+		end
+		if e.bestSrc == "craft" then tip[#tip + 1] = paint("Cheaper to craft.", C.green) end
+	elseif e.src == "vendor" then
+		tip[#tip + 1] = (e.unitSrc or "Vendor") .. ": " .. T05.PlainMoney(e.unit or 0)
+		if e.unitSrc ~= T05.VENDOR_SCANNED then
+			tip[#tip + 1] = paint("Open the merchant window once to read the exact price.", C.faint)
+		end
+	else
+		tip[#tip + 1] = paint("A quest item or loot: collect it yourself.", C.faint)
+	end
+	tip[#tip + 1] = paint("Shift-click: link it in chat", C.faint)
+	return tip
+end
+
+-- What a T0 piece's tooltip says under the item itself
+local function pieceTip(p)
+	local tip = {}
+	if p.bind == "BoP" then
+		tip[#tip + 1] = paint("Bind on Pickup: it drops in the dungeons and cannot be bought.", C.faint)
+	elseif p.price then
+		tip[#tip + 1] = (p.boe and paint("Bind on Equip. ", C.blue) or "") .. (p.priceSrc or "AH") .. ": "
+			.. T05.PlainMoney(p.price) .. ageText(p.age)
+		tip[#tip + 1] = p.cost and "Counted in the total." or "Not counted in the total (see the switch at the bottom)."
+	else
+		tip[#tip + 1] = paint("No price: nobody listed it at the last scan, or this price source has not seen it.", C.amber)
+	end
+	tip[#tip + 1] = paint("Turned in at stage " .. p.stage .. " for " .. T05:ItemName(p.t05), C.muted)
+	return tip
+end
+
+---------------------------------------------------------------------------
+-- List rows (Quests and Shopping list), reused from tab to tab
+---------------------------------------------------------------------------
+local ROW_H = { section = 36, quest = 30, item = 30, colhead = 22, note = 26, gap = 10, total = 46 }
+local COLS = { { w = 70, x = 308 }, { w = 92, x = 210 }, { w = 92, x = 112 }, { w = 96, x = 10 } } -- width, and offset from the right edge
+local NAME_RIGHT_ITEM = CW - 386
+local NAME_RIGHT_WIDE = CW - 128
+
 function UI:GetRow(i)
-	self.rows = self.rows or {}
 	local row = self.rows[i]
 	if row then return row end
-	row = CreateFrame("Button", nil, self.content)
-	row:SetHeight(ROW_H)
-	row:SetPoint("TOPLEFT", self.content, "TOPLEFT", 0, -(i - 1) * ROW_H)
-	row:SetPoint("RIGHT", self.content, "RIGHT", 0, 0)
-	row:SetHighlightTexture("Interface\\QuestFrame\\UI-QuestTitleHighlight", "ADD")
+	row = CreateFrame("Button", nil, self.list)
 	row:RegisterForClicks("LeftButtonUp")
-	row:SetScript("OnEnter", rowOnEnter)
-	row:SetScript("OnLeave", rowOnLeave)
-	row:SetScript("OnClick", rowOnClick)
-
-	row.icon = row:CreateTexture(nil, "ARTWORK")
-	row.icon:SetSize(16, 16)
-
-	row.text = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-	row.text:SetJustifyH("LEFT")
-	if row.text.SetWordWrap then row.text:SetWordWrap(false) end
-
-	local function col(rightEdge, width)
-		local fs = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-		fs:SetJustifyH("RIGHT")
-		fs:SetWidth(width)
-		fs:SetPoint("RIGHT", row, "LEFT", rightEdge, 0)
-		if fs.SetWordWrap then fs:SetWordWrap(false) end
-		return fs
+	row.bg = Kit.Fill(row, { 1, 1, 1 }, 0)
+	row.bg:SetAllPoints()
+	row.hl = Kit.Fill(row, { 1, 1, 1 }, 0, "BORDER")
+	row.hl:SetAllPoints()
+	row.bar = Kit.Fill(row, C.gold, 1, "ARTWORK")
+	row.bar:SetPoint("TOPLEFT", row, "TOPLEFT", 0, 0)
+	row.bar:SetPoint("BOTTOMLEFT", row, "BOTTOMLEFT", 0, 0)
+	row.bar:SetWidth(3)
+	row.state = row:CreateTexture(nil, "ARTWORK")
+	row.state:SetSize(14, 14)
+	row.dot = Kit.Fill(row, C.faint, 1, "ARTWORK")
+	row.dot:SetSize(5, 5)
+	row.icon = Kit.ItemIcon(row, 22)
+	row.name = Kit.Line(row, F.body, C.text, "LEFT")
+	row.c = {}
+	for k, col in ipairs(COLS) do
+		row.c[k] = Kit.Line(row, F.num, C.text, "RIGHT", col.w)
+		row.c[k]:SetPoint("RIGHT", row, "RIGHT", -col.x, 0)
 	end
-	row.c3 = col(CONTENT_W - 4, 110)   -- cost used
-	row.cm = col(CONTENT_W - 118, 110) -- cost at AH price (quantity x AH price)
-	row.cf = col(CONTENT_W - 232, 95)  -- crafting cost (per unit)
-	row.c2 = col(CONTENT_W - 331, 95)  -- item AH price (per unit)
-	row.c1 = col(CONTENT_W - 430, 60)  -- owned / required
-
+	row:SetScript("OnEnter", rowEnter)
+	row:SetScript("OnLeave", rowLeave)
+	row:SetScript("OnClick", rowClick)
+	row.hoverable = true
 	self.rows[i] = row
 	return row
 end
 
--- spec: { text, icon, c1, c2, c3, indent, itemID, tip, font }
-function UI:SetRows(specs)
-	for i, s in ipairs(specs) do
-		local row = self:GetRow(i)
-		local x = 4 + (s.indent or 0) * 14
-		row.icon:ClearAllPoints()
-		if s.icon then
-			row.icon:SetPoint("LEFT", row, "LEFT", x, 0)
-			row.icon:SetTexture(s.icon)
-			row.icon:Show()
-			x = x + 20
-		else
-			row.icon:Hide()
-		end
-		row.text:SetFontObject(s.font or GameFontHighlightSmall)
-		row.text:ClearAllPoints()
-		row.text:SetPoint("LEFT", row, "LEFT", x, 0)
-		local right = s.wide and (CONTENT_W - 8) or (s.c1 and (CONTENT_W - 494)) or (s.c2 and (CONTENT_W - 430))
-			or (s.cf and (CONTENT_W - 331)) or (s.cm and (CONTENT_W - 232)) or (CONTENT_W - 118)
-		row.text:SetWidth(math.max(40, right - x))
-		row.text:SetText(s.text or "")
-		row.c1:SetText(s.c1 or "")
-		row.c2:SetText(s.c2 or "")
-		row.c3:SetText(s.c3 or "")
-		row.cf:SetText(s.cf or "")
-		row.cm:SetText(s.cm or "")
-		row.itemID = s.itemID
-		row.tip = s.tip
-		row:EnableMouse((s.itemID or s.tip) and true or false)
-		row:Show()
+-- spec: { kind, text, indent, state, icon = item id, quality, zebra, c1..c4, itemID, tip }
+function UI:SetRow(i, y, s)
+	local row = self:GetRow(i)
+	local kind, h = s.kind, ROW_H[s.kind]
+	row:ClearAllPoints()
+	row:SetPoint("TOPLEFT", self.list, "TOPLEFT", 0, -y)
+	row:SetPoint("TOPRIGHT", self.list, "TOPRIGHT", 0, -y)
+	row:SetHeight(h)
+	row.bg:SetColorTexture(1, 1, 1, s.zebra and 0.03 or 0)
+	row.bar:Hide(); row.state:Hide(); row.dot:Hide(); row.icon:Hide()
+
+	local x = 12 + (s.indent or 0) * 20
+	if kind == "section" or kind == "total" then
+		local bg = (kind == "total") and C.raised or C.card
+		row.bg:SetColorTexture(bg[1], bg[2], bg[3], 1)
+		row.bar:SetColorTexture(self.accent[1], self.accent[2], self.accent[3], 1)
+		row.bar:Show()
+		x = 16
+	elseif s.state == "done" or s.state == "current" then
+		row.state:SetTexture(s.state == "done" and ICON_OK or ICON_WAIT)
+		row.state:ClearAllPoints()
+		row.state:SetPoint("LEFT", row, "LEFT", x, 0)
+		row.state:Show()
+		x = x + 22
+	elseif s.state == "todo" then
+		row.dot:ClearAllPoints()
+		row.dot:SetPoint("LEFT", row, "LEFT", x + 4, 0)
+		row.dot:Show()
+		x = x + 22
 	end
-	for i = #specs + 1, #(self.rows or {}) do self.rows[i]:Hide() end
-	self.content:SetHeight(math.max(1, #specs * ROW_H))
+	if s.icon then
+		row.icon:ClearAllPoints()
+		row.icon:SetPoint("LEFT", row, "LEFT", x, 0)
+		row.icon:SetItem(s.icon, s.quality, s.dim)
+		row.icon:Show()
+		x = x + 30
+	end
+
+	local font = (kind == "section" or kind == "total") and F.section or ((kind == "note") and F.small or F.body)
+	row.name:SetFontObject(font)        -- a font object brings its own alignment and color: set ours again after it
+	row.name:SetJustifyH("LEFT")
+	row.name:SetJustifyV("MIDDLE")
+	row.name:SetTextColor(C.text[1], C.text[2], C.text[3], 1)
+	row.name:ClearAllPoints()
+	row.name:SetPoint("LEFT", row, "LEFT", x, 0)
+	row.name:SetWidth(max(40, ((s.wide or kind ~= "item") and NAME_RIGHT_WIDE or NAME_RIGHT_ITEM) - x))
+	row.name:SetText(s.text or "")
+
+	local numFont = (kind == "colhead") and F.small or (kind == "total" and F.numBig or F.num)
+	for k = 1, 4 do
+		row.c[k]:SetFontObject(numFont)
+		row.c[k]:SetJustifyH("RIGHT")
+		row.c[k]:SetJustifyV("MIDDLE")
+		row.c[k]:SetText(s["c" .. k] or "")
+	end
+	if kind == "colhead" then
+		for k = 1, 4 do row.c[k]:SetTextColor(C.faint[1], C.faint[2], C.faint[3], 1) end
+	else
+		for k = 1, 4 do row.c[k]:SetTextColor(C.text[1], C.text[2], C.text[3], 1) end
+	end
+
+	row.itemID, row.tip = s.itemID, s.tip
+	row:EnableMouse((s.itemID or s.tip) and true or false)
+	row:Show()
+	return h
+end
+
+function UI:SetRows(specs)
+	local y = 4
+	self.anchorY = nil
+	for i, s in ipairs(specs) do
+		if s.anchor then self.anchorY = y end
+		y = y + self:SetRow(i, y, s)
+	end
+	for i = #specs + 1, #self.rows do self.rows[i]:Hide() end
+	self.list:SetHeight(y + 8)
+	self.scroll:SetContentHeight(y + 8)
 end
 
 ---------------------------------------------------------------------------
--- Window construction
+-- Building the window
 ---------------------------------------------------------------------------
+local function classIconTexture(tex, token)
+	local coords = CLASS_ICON_TCOORDS and CLASS_ICON_TCOORDS[token]
+	if coords then
+		tex:SetTexture("Interface\\GLUES\\CHARACTERCREATE\\UI-CHARACTERCREATE-CLASSES")
+		tex:SetTexCoord(coords[1], coords[2], coords[3], coords[4])
+	else
+		tex:SetColorTexture(0.2, 0.2, 0.25, 1)
+	end
+end
+
 function UI:Create()
 	if self.frame then return end
 	local db = T05CalcDB
+	self.rows, self.accent = {}, C.gold
 
-	-- inherited templates, with a fallback if a client version no longer has them
-	local ok, f = pcall(CreateFrame, "Frame", "T05CalcFrame", UIParent, "BasicFrameTemplateWithInset")
-	if not ok or not f then
-		f = CreateFrame("Frame", "T05CalcFrame", UIParent, "BackdropTemplate")
-		if f.SetBackdrop then
-			f:SetBackdrop({ bgFile = "Interface\\DialogFrame\\UI-DialogBox-Background",
-				edgeFile = "Interface\\DialogFrame\\UI-DialogBox-Border", tile = true, tileSize = 32, edgeSize = 32,
-				insets = { left = 8, right = 8, top = 8, bottom = 8 } })
-		end
-		local close = CreateFrame("Button", nil, f, "UIPanelCloseButton")
-		close:SetPoint("TOPRIGHT", f, "TOPRIGHT", -4, -4)
-	end
+	local f = CreateFrame("Frame", "T05CalcFrame", UIParent)
 	self.frame = f
-	f:SetSize(WIDTH, HEIGHT)
+	f:SetSize(W, H)
 	f:SetFrameStrata("HIGH")
+	f:SetToplevel(true)
 	f:SetClampedToScreen(true)
 	f:SetMovable(true)
 	f:EnableMouse(true)
@@ -163,455 +294,769 @@ function UI:Create()
 		local point, _, rel, x, y = self:GetPoint()
 		T05CalcDB.pos = { point, rel, x, y }
 	end)
-	if db.pos then
-		f:SetPoint(db.pos[1], UIParent, db.pos[2], db.pos[3], db.pos[4])
-	else
-		f:SetPoint("CENTER")
-	end
+	if db.pos then f:SetPoint(db.pos[1], UIParent, db.pos[2], db.pos[3], db.pos[4]) else f:SetPoint("CENTER") end
+	self:ApplyScale()
 	f:Hide()
-	f:SetScript("OnShow", function() UI:Refresh() end)
+	f:SetScript("OnShow", function() UI.jump = true; UI:Refresh() end)
 	tinsert(UISpecialFrames, "T05CalcFrame")
 
-	local title = (type(f.TitleText) == "table") and f.TitleText
-	if not title then
-		title = f:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-		title:SetPoint("TOP", f, "TOP", 0, -5)
-	end
-	title:SetText("T0.5 - Costs, quests and items  |cff9d9d9d" .. (D.isForever and "WoW Forever" or "Classic")
-		.. " · v" .. T05.version .. "|r")
+	f.bg = Kit.Fill(f, C.bg, 0.98)
+	f.bg:SetAllPoints()
+	f.edge = Kit.Border(f, C.line, 1)
+	f.top = Kit.Fill(f, C.gold, 1, "ARTWORK")
+	f.top:SetPoint("TOPLEFT", f, "TOPLEFT", 0, 0)
+	f.top:SetPoint("TOPRIGHT", f, "TOPRIGHT", 0, 0)
+	f.top:SetHeight(3)
 
-	-- Class selection
+	self:CreateHeader(f)
+	self:CreateTabs(f)
+	self:CreateFooter(f)
+
+	-- scrolled area: the overview or the rows live in its content frame
+	local sf = Kit.Scroll(f, CW)
+	sf:SetPoint("TOPLEFT", f, "TOPLEFT", PAD, -SCROLL_TOP)
+	sf:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -26, SCROLL_BOTTOM)
+	self.scroll = sf
+	self.list = CreateFrame("Frame", nil, sf.content)
+	self.list:SetPoint("TOPLEFT", sf.content, "TOPLEFT", 0, 0)
+	self.list:SetPoint("TOPRIGHT", sf.content, "TOPRIGHT", 0, 0)
+	self.list:SetHeight(1)
+	self:CreateOverview(sf.content)
+end
+
+function UI:ApplyScale()
+	local s = tonumber(T05CalcDB.scale) or 1
+	self.frame:SetScale(max(0.5, min(1.5, s)))
+end
+
+function UI:CreateHeader(f)
+	-- the set: class icon, set name, and what it replaces
+	self.classIcon = CreateFrame("Frame", nil, f)
+	self.classIcon:SetSize(46, 46)
+	self.classIcon:SetPoint("TOPLEFT", f, "TOPLEFT", PAD, -16)
+	self.classIcon.edge = Kit.Fill(self.classIcon, C.gold, 1, "BACKGROUND")
+	self.classIcon.edge:SetAllPoints()
+	self.classIcon.tex = self.classIcon:CreateTexture(nil, "ARTWORK")
+	self.classIcon.tex:SetPoint("TOPLEFT", self.classIcon, "TOPLEFT", 2, -2)
+	self.classIcon.tex:SetPoint("BOTTOMRIGHT", self.classIcon, "BOTTOMRIGHT", -2, 2)
+
+	self.title = Kit.Line(f, F.title, C.text, "LEFT", 420)
+	self.title:SetPoint("TOPLEFT", f, "TOPLEFT", PAD + 58, -14)
+	self.subtitle = Kit.Line(f, F.body, C.muted, "LEFT", 440)
+	self.subtitle:SetPoint("TOPLEFT", f, "TOPLEFT", PAD + 58, -42)
+
+	local close = Kit.Button(f, 26, 26, "×", F.section, function() f:Hide() end)
+	close:SetPoint("TOPRIGHT", f, "TOPRIGHT", -10, -12)
+	close.tip = { "Close", "Escape closes it too." }
+
+	-- faction: the prices are the same, the quests are not
+	self.factionButtons = {}
+	local horde = Kit.Button(f, 78, 26, "Horde", F.body, function() T05.viewFaction = "H"; UI:Refresh() end)
+	horde:SetPoint("RIGHT", close, "LEFT", -12, 0)
+	local alliance = Kit.Button(f, 78, 26, "Alliance", F.body, function() T05.viewFaction = "A"; UI:Refresh() end)
+	alliance:SetPoint("RIGHT", horde, "LEFT", -2, 0)
+	horde.tip = { "Horde", "Show the Horde's quests and NPCs." }
+	alliance.tip = { "Alliance", "Show the Alliance's quests and NPCs." }
+	self.factionButtons.H, self.factionButtons.A = horde, alliance
+
+	-- the class to plan for
 	self.classButtons = {}
 	for i, token in ipairs(D.classOrder) do
 		local b = CreateFrame("Button", nil, f)
-		b:SetSize(26, 26)
-		b:SetPoint("TOPLEFT", f, "TOPLEFT", 14 + (i - 1) * 31, -30)
-		b.sel = b:CreateTexture(nil, "BACKGROUND")
-		b.sel:SetPoint("TOPLEFT", -2, 2)
-		b.sel:SetPoint("BOTTOMRIGHT", 2, -2)
-		b.sel:SetColorTexture(1, 0.82, 0, 0.9)
+		b:SetSize(32, 32)
+		b:SetPoint("TOPLEFT", f, "TOPLEFT", PAD + (i - 1) * 38, -78)
+		b.edge = Kit.Border(b, C.line, 1)
 		b.icon = b:CreateTexture(nil, "ARTWORK")
-		b.icon:SetAllPoints()
-		local coords = CLASS_ICON_TCOORDS and CLASS_ICON_TCOORDS[token]
-		if coords then
-			b.icon:SetTexture("Interface\\GLUES\\CHARACTERCREATE\\UI-CHARACTERCREATE-CLASSES")
-			b.icon:SetTexCoord(coords[1], coords[2], coords[3], coords[4])
-		else
-			b.icon:SetColorTexture(0.2, 0.2, 0.2, 1)
-			local fs = b:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-			fs:SetPoint("CENTER")
-			fs:SetText(token:sub(1, 2))
-		end
-		b:SetHighlightTexture("Interface\\Buttons\\ButtonHilight-Square", "ADD")
-		b:SetScript("OnClick", function()
-			T05.viewClass = token
-			UI:Refresh()
-		end)
+		b.icon:SetPoint("TOPLEFT", b, "TOPLEFT", 2, -2)
+		b.icon:SetPoint("BOTTOMRIGHT", b, "BOTTOMRIGHT", -2, 2)
+		classIconTexture(b.icon, token)
+		b.wash = Kit.Fill(b, { 1, 1, 1 }, 0, "OVERLAY")
+		b.wash:SetAllPoints()
+		b:RegisterForClicks("LeftButtonUp")
+		b:SetScript("OnClick", function() T05.viewClass = token; UI:Refresh() end)
 		b:SetScript("OnEnter", function(self)
+			self.wash:SetColorTexture(1, 1, 1, 0.12)
 			GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
-			GameTooltip:SetText("|c" .. T05:ClassColor(token) .. T05:ClassName(token) .. "|r")
+			local c = Kit.classColor(token)
+			GameTooltip:SetText(T05:ClassName(token), c[1], c[2], c[3])
 			GameTooltip:AddLine(D.sets[token].t0 .. " » " .. D.sets[token].t05, 1, 1, 1)
 			GameTooltip:Show()
 		end)
-		b:SetScript("OnLeave", rowOnLeave)
+		b:SetScript("OnLeave", function(self) self.wash:SetColorTexture(1, 1, 1, 0); GameTooltip:Hide() end)
 		self.classButtons[token] = b
 	end
 
-	local fb = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
-	fb:SetSize(84, 22)
-	fb:SetPoint("TOPLEFT", f, "TOPLEFT", 14 + #D.classOrder * 31 + 8, -32)
-	fb:SetScript("OnClick", function()
-		T05.viewFaction = (T05.viewFaction == "A") and "H" or "A"
-		UI:Refresh()
-	end)
-	self.factionButton = fb
-
-	local rb = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
-	rb:SetSize(84, 22)
-	rb:SetPoint("LEFT", fb, "RIGHT", 6, 0)
-	rb:SetText("Refresh")
-	rb:SetScript("OnClick", function() UI:Refresh() end)
-
-	local mb = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
-	mb:SetSize(84, 22)
-	mb:SetPoint("LEFT", rb, "RIGHT", 6, 0)
-	mb:SetText("Me")
-	mb:SetScript("OnClick", function()
+	self.meButton = Kit.Button(f, 150, 26, "My character", F.small, function()
 		T05.viewClass, T05.viewFaction = T05:PlayerClass(), T05:PlayerFaction()
 		UI:Refresh()
 	end)
+	self.meButton:SetPoint("TOPRIGHT", f, "TOPRIGHT", -PAD, -81)
+	self.meButton.tip = { "My character", "Go back to your own class and faction, where your progress and your bags count." }
+end
 
-	-- Tabs
+function UI:CreateTabs(f)
 	self.tabButtons = {}
-	for i, t in ipairs(TABS) do
-		local b = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
-		b:SetSize(90, 22)
-		b:SetPoint("TOPLEFT", f, "TOPLEFT", 14 + (i - 1) * 94, -64)
-		b:SetText(t.label)
-		b:SetScript("OnClick", function()
+	local x = PAD
+	for _, t in ipairs(TABS) do
+		local b = Kit.Button(f, 118, 30, t.label, F.body, function()
 			T05CalcDB.tab = t.key
-			UI.scroll:SetVerticalScroll(0)
+			UI.scroll:ScrollTo(0)
+			UI.jump = true
 			UI:Refresh()
 		end)
+		b:SetPoint("TOPLEFT", f, "TOPLEFT", x, -118)
 		self.tabButtons[t.key] = b
+		x = x + 122
 	end
+	self.tabLine = Kit.Fill(f, C.line, 1)
+	self.tabLine:SetPoint("TOPLEFT", f, "TOPLEFT", PAD, -149)
+	self.tabLine:SetPoint("TOPRIGHT", f, "TOPRIGHT", -PAD, -149)
+	self.tabLine:SetHeight(1)
 
-	-- Options
-	local function check(label, x, key, tip)
-		local c = CreateFrame("CheckButton", nil, f, "UICheckButtonTemplate")
-		c:SetSize(22, 22)
-		c:SetPoint("TOPLEFT", f, "TOPLEFT", x, -64)
-		local fs = c:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-		fs:SetPoint("LEFT", c, "RIGHT", 2, 0)
-		fs:SetText(label)
-		c:SetScript("OnClick", function(self)
-			T05CalcDB[key] = self:GetChecked() and true or false
-			UI:Refresh()
-		end)
-		c:SetScript("OnEnter", function(self)
-			GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
-			GameTooltip:SetText(label)
-			GameTooltip:AddLine(tip, 1, 1, 1, true)
-			GameTooltip:Show()
-		end)
-		c:SetScript("OnLeave", rowOnLeave)
-		return c
-	end
-	self.checkInv = check("Deduct my inventory", 310, "useInv",
-		"Items in your bags and bank (remembered on every bank visit) are deducted from the amount left to pay.")
-	self.checkDuke = check("I summon the Duke myself", 480, "duke",
-		"Adds the Twilight Trappings set, 3 Abyssal Crests, the medallion's Large Brilliant Shard and the Signet of Beckoning: Fire.")
-	if not D.hasDuke then self.checkDuke:Hide() end -- Forever: no more Duke of Cynders
-	self.checkAH = check("AH prices only", D.hasDuke and 660 or 480, "ahOnly",
-		"Counts craftable items at the AH price of the finished item, without crafting them (useful if you lack the profession or it has a cooldown, like Mooncloth).")
-
-	-- Scroll area
-	local okS, sf = pcall(CreateFrame, "ScrollFrame", "T05CalcScroll", f, "UIPanelScrollFrameTemplate")
-	if not okS or not sf then sf = CreateFrame("ScrollFrame", "T05CalcScroll2", f) end
-	if not (sf.ScrollBar or _G["T05CalcScrollScrollBar"]) then
-		-- no scrollbar provided by the template: scroll with the mouse wheel
-		sf:EnableMouseWheel(true)
-		sf:SetScript("OnMouseWheel", function(self, delta)
-			local maxScroll = math.max(0, UI.content:GetHeight() - self:GetHeight())
-			local v = math.min(maxScroll, math.max(0, self:GetVerticalScroll() - delta * ROW_H * 3))
-			self:SetVerticalScroll(v)
-		end)
-	end
-	sf:SetPoint("TOPLEFT", f, "TOPLEFT", 12, -94)
-	sf:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -32, 10)
-	local content = CreateFrame("Frame", nil, sf)
-	content:SetSize(CONTENT_W, 1)
-	sf:SetScrollChild(content)
-	self.scroll, self.content = sf, content
+	-- where the prices come from, and whether to trust them
+	local badge = CreateFrame("Button", nil, f)
+	badge:SetSize(330, 24)
+	badge:SetPoint("TOPRIGHT", f, "TOPRIGHT", -PAD, -121)
+	badge:RegisterForClicks("LeftButtonUp")
+	badge.dot = Kit.Fill(badge, C.green, 1, "ARTWORK")
+	badge.dot:SetSize(8, 8)
+	badge.dot:SetPoint("RIGHT", badge, "RIGHT", 0, 0)
+	badge.text = Kit.Line(badge, F.small, C.muted, "RIGHT", 312)
+	badge.text:SetPoint("RIGHT", badge.dot, "LEFT", -8, 0)
+	badge:SetScript("OnClick", function() UI:Refresh() end)
+	badge:SetScript("OnEnter", function(self) Kit.ShowTip(self, self.tip, "ANCHOR_BOTTOMLEFT") end)
+	badge:SetScript("OnLeave", Kit.HideTip)
+	self.badge = badge
 end
 
-function UI:Toggle()
-	self:Create()
-	if self.frame:IsShown() then self.frame:Hide() else self.frame:Show() end
-end
+function UI:CreateFooter(f)
+	local line = Kit.Fill(f, C.line, 1)
+	line:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", PAD, 42)
+	line:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -PAD, 42)
+	line:SetHeight(1)
 
----------------------------------------------------------------------------
--- Display helpers
----------------------------------------------------------------------------
-local function haveText(have, need)
-	local color = (have >= need) and GREEN or ORANGE
-	return color .. have .. "/" .. need .. "|r"
-end
-
-local function money(c) return T05:Money(c) end
-
-local function priceTip(e)
-	local tip = {}
-	if e.where then tip[#tip + 1] = GOLD .. "Where:|r " .. e.where end
-	tip[#tip + 1] = string.format("Required: %d  ·  owned: %d  ·  missing: %d", e.need, e.have, e.missing)
-	if e.src == "ah" then
-		if e.unit then
-			local age = e.age and (e.age == 0 and " (scanned today)" or string.format(" (scanned %d day(s) ago)", e.age)) or ""
-			tip[#tip + 1] = "AH buyout (" .. (e.unitSrc or "?") .. "): " .. money(e.unit) .. age
-		else
-			tip[#tip + 1] = ORANGE .. "No AH price: run an Auctionator scan.|r"
-		end
-		if e.craft then
-			tip[#tip + 1] = "Crafting: " .. money(e.craft) .. " each" .. (e.craftNpc and "  + vendor vial" or "")
-				.. ((e.craftYield or 1) > 1 and string.format(" (%d per craft)", e.craftYield) or "")
-			for _, p in ipairs(e.craftParts) do
-				local name = T05:ItemName(p.id)
-				if p.npc then
-					tip[#tip + 1] = string.format("   %dx %s (vendor)", p.qty, name)
-				else
-					tip[#tip + 1] = string.format("   %dx %s at %s%s", p.qty, name, money(p.unit), p.crafted and " (crafted)" or "")
-				end
-			end
-		elseif D.items[e.id] and D.items[e.id].craft then
-			tip[#tip + 1] = GREY .. "Crafting: a reagent has no price.|r"
-		end
-		if e.bestSrc == "craft" then tip[#tip + 1] = GREEN .. "» Cheaper to craft.|r" end
-	elseif e.src == "vendor" then
-		tip[#tip + 1] = (e.unitSrc or "Vendor") .. ": " .. money(e.unit or 0)
-		if e.unitSrc ~= T05.VENDOR_SCANNED then
-			tip[#tip + 1] = GREY .. "Open the merchant window once to capture the exact price.|r"
-		end
-	else
-		tip[#tip + 1] = GREY .. "Quest item or loot: collect it yourself.|r"
+	self.toggles = {}
+	local function toggle(key, label, tip)
+		local t = Kit.Toggle(f, label, tip,
+			function() return T05CalcDB[key] and true or false end,
+			function(on) T05CalcDB[key] = on; UI:Refresh() end)
+		self.toggles[#self.toggles + 1] = t
+		return t
 	end
-	tip[#tip + 1] = GREY .. "Shift+click: link in chat|r"
-	return tip
-end
-
--- AH price of the item itself (already crafted), green if it's the cheapest
-local function unitText(e)
-	if e.src == "farm" then return GREY .. "farm|r" end
-	if e.src == "vendor" then return money(e.unit or 0) end
-	if not e.unit then return GREY .. "no price|r" end
-	local s = money(e.unit)
-	if e.craft and e.bestSrc == "buy" then s = GREEN .. s .. "|r" end
-	return s
-end
-
--- Cost to craft one unit, green if it's the cheapest
-local function craftText(e)
-	local info = D.items[e.id]
-	if not (info and info.craft) or e.src ~= "ah" then return nil end
-	if not e.craft then return GREY .. "?|r" end
-	local s = money(e.craft)
-	if e.unit and e.bestSrc == "craft" then s = GREEN .. s .. "|r" end
-	if T05CalcDB.ahOnly then s = GREY .. T05.PlainMoney(e.craft) .. "|r" end
-	return s
-end
-
--- Cost of a quantity at the item's AH price
-local function ahCost(e, qty)
-	if e.src ~= "ah" or not e.unit or not qty or qty <= 0 then return nil end
-	return money(e.unit * qty)
-end
-
----------------------------------------------------------------------------
--- Summary tab
----------------------------------------------------------------------------
-function UI:BuildSummary(r, z, rows)
-	local class, faction = r.class, r.faction
-	local set = D.sets[class]
-	local function add(s) rows[#rows + 1] = s end
-
-	add({ text = "|c" .. T05:ClassColor(class) .. set.t05 .. "|r  " .. GREY .. "(" .. set.t0 .. " » T0.5)|r",
-		font = GameFontNormal, wide = true })
-	local fname = (faction == "H") and "Horde" or "Alliance"
-	if r.own then
-		local current
-		for s = 1, #D.stages do
-			if not r.prog.stageDone[s] then current = s; break end
-		end
-		add({ text = string.format("%s · %s · %d/8 T0.5 pieces · %s", T05:ClassName(class), fname, r.prog.owned,
-			current and ("in progress: " .. D.stages[current].title) or (GREEN .. "set complete!|r")), wide = true })
-	else
-		add({ text = string.format("%s · %s · %splanning mode (not your character)|r", T05:ClassName(class),
-			fname, GREY), wide = true })
-	end
-	add({ text = "" })
-
-	add({ text = "Total cost from scratch", font = GameFontNormal, c3 = money(z.totalBest),
-		tip = { "Total cost from scratch", "All quests, no items owned.",
-			"AH materials at the best price (buy or craft, based on the last Auctionator scan)." } })
-	add({ text = "Gold required by quests (20g + 40g)", indent = 1, c3 = money(z.questGold) })
-	add({ text = "Vendor purchases: Fel Elemental Rod + Hallowed Brazier", indent = 1, c3 = money(z.vendorGold) })
-	add({ text = T05CalcDB.ahOnly and "AH materials (AH price, no crafting)" or "AH materials (best of buy or craft)",
-		indent = 1, c3 = money(z.ahBest) })
-	add({ text = GREY .. "AH materials if everything is bought|r", indent = 1, c3 = GREY .. T05.PlainMoney(z.ahBuy) .. "|r" })
-	add({ text = "" })
-
-	add({ text = "Left to pay", font = GameFontNormal, c3 = money(r.totalBest),
-		tip = { "Left to pay", "Quests already turned in are ignored.",
-			T05CalcDB.useInv and "Items in your bags and bank are deducted." or "Inventory not deducted (option unchecked)." } })
-	add({ text = "Gold for remaining quests", indent = 1, c3 = money(r.questGold) })
-	add({ text = "Remaining vendor purchases", indent = 1, c3 = money(r.vendorGold) })
-	add({ text = "Missing AH materials (best price)", indent = 1, c3 = money(r.ahBest) })
-	if r.ahBuy > r.ahBest then
-		add({ text = GREEN .. "Savings from crafting instead of buying|r", indent = 1, c3 = money(r.ahBuy - r.ahBest) })
-	end
-	add({ text = "" })
-
-	add({ text = "Auctionator prices", font = GameFontNormal })
-	if T05:HasAuctionator() then
-		local age = r.oldestAge or z.oldestAge
-		add({ text = ICON_OK .. " Auctionator detected - prices from the last AH scan", indent = 1, wide = true })
-		if age then
-			add({ text = string.format("Oldest scan used: %d day(s) ago", age), indent = 1, wide = true })
-		end
-	elseif T05:HasTSM() then
-		add({ text = ICON_WAIT .. " Auctionator missing - using TSM prices instead", indent = 1, wide = true })
-	else
-		add({ text = ICON_NO .. " Auctionator not detected: install it and run a full scan at the AH", indent = 1, wide = true })
-	end
-	local nAh, nPriced = 0, 0
-	for _, e in ipairs(z.items) do
-		if e.src == "ah" then
-			nAh = nAh + 1
-			if e.unit then nPriced = nPriced + 1 end
-		end
-	end
-	add({ text = string.format("%d/%d AH items priced · prices read at %s", nPriced, nAh, T05.lastRead or "?"),
-		indent = 1, wide = true,
-		tip = { "Price refresh", "Prices are re-read when the window opens, every 5 s while the AH is open,"
-			.. " when the AH closes, and when Auctionator reports a finished scan.",
-			"Use the Refresh button or /t05 price to re-read manually." } })
-	if T05.lastAtrError then
-		add({ text = ICON_NO .. " Auctionator error: " .. T05.lastAtrError, indent = 1, wide = true })
-	end
-	local unpriced = math.max(r.unpriced, z.unpriced)
-	if unpriced > 0 then
-		add({ text = ORANGE .. unpriced .. " item(s) without a price|r: scan the AH (see the Items tab for details)", indent = 1, wide = true })
-	end
-	add({ text = "" })
-
-	add({ text = "Reputations", font = GameFontNormal })
-	local ad, adName = T05:Standing(D.factions.ARGENT_DAWN)
-	add({ text = string.format("%s %s: %s", (ad and ad >= 6) and ICON_OK or ICON_NO, adName or "Argent Dawn",
-		T05:StandingLabel(ad)), indent = 1, c3 = "Honored required",
-		tip = { "Argent Dawn", "Honored required to buy the Hallowed Brazier.",
-			"Price used: " .. money((T05:UnitPrice(22014))) .. " (" .. (select(2, T05:UnitPrice(22014)) or "") .. ")" } })
+	toggle("useInv", "Count what I own",
+		"Items in your bags and bank (the bank is remembered from your last visit) are taken off what is left to buy, and T0 pieces you hold count as done.")
+	toggle("buyT0", "Buy missing T0 pieces on the AH",
+		"Adds what the Bind on Equip T0 pieces cost on the auction house. Turn it off if you will loot them yourself.")
+	toggle("ahOnly", "AH prices only",
+		"Counts craftable items at the AH price of the finished item, without crafting them. Useful if you lack the profession or it has a cooldown, like Mooncloth.")
 	if D.hasDuke then
-		local cc, ccName = T05:Standing(D.factions.CENARION_CIRCLE)
-		add({ text = string.format("%s %s: %s", (cc and cc >= 5) and ICON_OK or ICON_WAIT, ccName or "Cenarion Circle",
-			T05:StandingLabel(cc)), indent = 1, c3 = "Friendly (optional)",
-			tip = { "Cenarion Circle", "Friendly required for the medallion that lets you summon the Duke of Cynders yourself.",
-				"Not needed if someone in your group summons him." } })
+		self.dukeToggle = toggle("duke", "I summon the Duke",
+			"Adds the Twilight Trappings set, 3 Abyssal Crests, the medallion's Large Brilliant Shard and the Signet of Beckoning: Fire.")
 	end
-	add({ text = "" })
+	local x = PAD
+	for _, t in ipairs(self.toggles) do
+		t:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", x, 10)
+		x = x + t:GetWidth() + 22
+	end
 
-	add({ text = "T0 pieces to turn in", font = GameFontNormal })
-	if #r.t0 == 0 then
-		add({ text = GREEN .. "None: every piece has already been upgraded.|r", indent = 1 })
+	self.stamp = Kit.Line(f, F.small, C.faint, "RIGHT", 56)
+	self.stamp:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -PAD, 14)
+end
+
+---------------------------------------------------------------------------
+-- Overview: made once, filled in on every refresh
+---------------------------------------------------------------------------
+local CHIP_W = floor((CW - 3 * 10) / 4)
+
+function UI:CreateOverview(content)
+	local ov = {}
+	self.ov = ov
+	local root = CreateFrame("Frame", nil, content)
+	root:SetPoint("TOPLEFT", content, "TOPLEFT", 0, 0)
+	root:SetSize(CW, OVERVIEW_H)
+	ov.root = root
+
+	-- the number
+	local hero = Kit.Card(root, 470, 128)
+	hero:SetPoint("TOPLEFT", root, "TOPLEFT", 0, 0)
+	hero.bar = Kit.Fill(hero, C.gold, 1, "ARTWORK")
+	hero.bar:SetPoint("TOPLEFT"); hero.bar:SetPoint("BOTTOMLEFT"); hero.bar:SetWidth(3)
+	ov.hero = hero
+	ov.heroLabel = Kit.Line(hero, F.body, C.muted, "LEFT", 430)
+	ov.heroLabel:SetPoint("TOPLEFT", hero, "TOPLEFT", 20, -12)
+	ov.heroValue = Kit.Line(hero, F.hero, C.gold, "LEFT", 440)
+	ov.heroValue:SetPoint("TOPLEFT", hero, "TOPLEFT", 20, -28)
+	ov.heroValue:SetHeight(44)
+	ov.heroSub = Kit.Line(hero, F.body, C.muted, "LEFT", 440)
+	ov.heroSub:SetPoint("TOPLEFT", hero, "TOPLEFT", 20, -74)
+	ov.track = Kit.Fill(hero, C.line, 0.8, "ARTWORK")
+	ov.track:SetPoint("BOTTOMLEFT", hero, "BOTTOMLEFT", 20, 14)
+	ov.track:SetSize(430, 6)
+	ov.fill = Kit.Fill(hero, C.gold, 1, "OVERLAY")
+	ov.fill:SetPoint("BOTTOMLEFT", hero, "BOTTOMLEFT", 20, 14)
+	ov.fill:SetSize(1, 6)
+	ov.progress = Kit.Line(hero, F.small, C.muted, "LEFT", 430)
+	ov.progress:SetPoint("TOPLEFT", hero, "TOPLEFT", 20, -92)
+
+	-- where it goes
+	local split = Kit.Card(root, CW - 470 - 10, 128)
+	split:SetPoint("TOPLEFT", root, "TOPLEFT", 480, 0)
+	ov.split = split
+	local st = Kit.Text(split, F.body, C.text)
+	st:SetPoint("TOPLEFT", split, "TOPLEFT", 16, -12)
+	st:SetText("Where the gold goes")
+	ov.splitW = CW - 470 - 10 - 32
+	ov.segments, ov.legend = {}, {}
+	local parts = {
+		{ key = "questGold", label = "Quests", color = C.blue },
+		{ key = "vendorGold", label = "Vendors", color = C.violet },
+		{ key = "ahBest", label = "Auction House", color = C.amber },
+		{ key = "t0Gold", label = "T0 pieces", color = C.teal },
+	}
+	ov.parts = parts
+	ov.splitTrack = Kit.Fill(split, C.line, 0.6, "ARTWORK")
+	ov.splitTrack:SetPoint("TOPLEFT", split, "TOPLEFT", 16, -36)
+	ov.splitTrack:SetSize(ov.splitW, 8)
+	for i, p in ipairs(parts) do
+		local seg = Kit.Fill(split, p.color, 1, "OVERLAY")
+		seg:SetHeight(8)
+		ov.segments[i] = seg
+		local y = -54 - (i - 1) * 16
+		local sq = Kit.Fill(split, p.color, 1, "ARTWORK")
+		sq:SetSize(8, 8)
+		sq:SetPoint("TOPLEFT", split, "TOPLEFT", 16, y - 4)
+		local label = Kit.Line(split, F.small, C.muted, "LEFT", 120)
+		label:SetPoint("TOPLEFT", split, "TOPLEFT", 32, y)
+		label:SetText(p.label)
+		local amount = Kit.Line(split, F.num, C.text, "RIGHT", 110)
+		amount:SetPoint("TOPRIGHT", split, "TOPRIGHT", -16, y + 1)
+		ov.legend[i] = amount
 	end
-	for _, p in ipairs(r.t0) do
-		local name = T05:ItemName(p.t0)
-		local t05name = T05:ItemName(p.t05)
-		add({ icon = T05:ItemIcon(p.t0), itemID = p.t0, indent = 1,
-			text = name .. GREY .. "  » " .. t05name .. "|r",
-			c1 = T05CalcDB.useInv and (p.have and ICON_OK or ICON_NO) or "",
-			c3 = GREY .. D.slotNames[p.slot] .. "|r",
-			tip = { "Turned in at stage " .. p.stage .. ": " .. D.stages[p.stage].title } })
+
+	-- the route: four stages
+	ov.chips = {}
+	for s = 1, #D.stages do
+		local chip = Kit.Card(root, CHIP_W, 62)
+		chip:SetPoint("TOPLEFT", root, "TOPLEFT", (s - 1) * (CHIP_W + 10), -138)
+		chip.kicker = Kit.Line(chip, F.small, C.muted, "LEFT", CHIP_W - 70)
+		chip.kicker:SetPoint("TOPLEFT", chip, "TOPLEFT", 12, -8)
+		chip.state = Kit.Line(chip, F.small, C.muted, "RIGHT", 60)
+		chip.state:SetPoint("TOPRIGHT", chip, "TOPRIGHT", -12, -8)
+		chip.name = Kit.Line(chip, F.section, C.text, "LEFT", CHIP_W - 24)
+		chip.name:SetPoint("TOPLEFT", chip, "TOPLEFT", 12, -22)
+		chip.quests = Kit.Line(chip, F.small, C.muted, "LEFT", 80)
+		chip.quests:SetPoint("BOTTOMLEFT", chip, "BOTTOMLEFT", 12, 8)
+		chip.cost = Kit.Line(chip, F.num, C.text, "RIGHT", CHIP_W - 100)
+		chip.cost:SetPoint("BOTTOMRIGHT", chip, "BOTTOMRIGHT", -12, 8)
+		ov.chips[s] = chip
 	end
+
+	-- the next step, and what to bring to it
+	local nextCard = Kit.Card(root, CW, 84)
+	nextCard:SetPoint("TOPLEFT", root, "TOPLEFT", 0, -210)
+	nextCard.bar = Kit.Fill(nextCard, C.gold, 1, "ARTWORK")
+	nextCard.bar:SetPoint("TOPLEFT"); nextCard.bar:SetPoint("BOTTOMLEFT"); nextCard.bar:SetWidth(3)
+	ov.next = nextCard
+	nextCard.kicker = Kit.Line(nextCard, F.small, C.muted, "LEFT", 400)
+	nextCard.kicker:SetPoint("TOPLEFT", nextCard, "TOPLEFT", 18, -9)
+	nextCard.title = Kit.Line(nextCard, F.section, C.text, "LEFT", 420)
+	nextCard.title:SetPoint("TOPLEFT", nextCard, "TOPLEFT", 18, -24)
+	nextCard.note = Kit.Text(nextCard, F.small, C.muted, "LEFT")
+	nextCard.note:SetPoint("TOPLEFT", nextCard, "TOPLEFT", 18, -46)
+	nextCard.note:SetWidth(420)
+	nextCard.note:SetHeight(30)
+	nextCard.note:SetJustifyV("TOP")
+	nextCard.note:SetMaxLines(2)
+	nextCard.bring = {}
+	for k = 1, 6 do
+		local tile = CreateFrame("Button", nil, nextCard)
+		tile:SetSize(48, 60)
+		tile:SetPoint("TOPRIGHT", nextCard, "TOPRIGHT", -10 - (6 - k) * 50, -12)
+		tile.icon = Kit.ItemIcon(tile, 34)
+		tile.icon:SetPoint("TOP", tile, "TOP", 0, 0)
+		tile.count = Kit.Line(tile, F.small, C.text, "CENTER", 48)
+		tile.count:SetPoint("TOP", tile.icon, "BOTTOM", 0, -4)
+		tile:SetScript("OnEnter", rowEnter)
+		tile:SetScript("OnLeave", rowLeave)
+		tile:SetScript("OnClick", rowClick)
+		tile.hoverable = true
+		nextCard.bring[k] = tile
+	end
+	nextCard.gold = Kit.Line(nextCard, F.num, C.gold, "RIGHT", 100)
+	nextCard.gold:SetPoint("TOPRIGHT", nextCard, "TOPRIGHT", -14, -9)
+
+	-- the T0 pieces to turn in
+	ov.t0Title = Kit.Text(root, F.section, C.text)
+	ov.t0Title:SetPoint("TOPLEFT", root, "TOPLEFT", 0, -306)
+	ov.t0Title:SetText("T0 pieces to turn in")
+	ov.t0Hint = Kit.Line(root, F.small, C.muted, "RIGHT", 440)
+	ov.t0Hint:SetPoint("TOPRIGHT", root, "TOPRIGHT", 0, -308)
+	ov.tiles = {}
+	for k, slot in ipairs(D.slotOrder) do
+		local tile = Kit.Card(root, CHIP_W, 56)
+		tile:EnableMouse(true)
+		tile:SetPoint("TOPLEFT", root, "TOPLEFT", ((k - 1) % 4) * (CHIP_W + 10), -330 - floor((k - 1) / 4) * 64)
+		tile.icon = Kit.ItemIcon(tile, 38)
+		tile.icon:SetPoint("LEFT", tile, "LEFT", 9, 0)
+		tile.name = Kit.Line(tile, F.small, C.text, "LEFT", CHIP_W - 64)
+		tile.name:SetPoint("TOPLEFT", tile, "TOPLEFT", 56, -8)
+		tile.slot = Kit.Line(tile, F.small, C.muted, "LEFT", CHIP_W - 64)
+		tile.slot:SetPoint("TOPLEFT", tile, "TOPLEFT", 56, -23)
+		tile.price = Kit.Line(tile, F.num, C.text, "LEFT", CHIP_W - 64)
+		tile.price:SetPoint("TOPLEFT", tile, "TOPLEFT", 56, -37)
+		tile:SetScript("OnEnter", rowEnter)
+		tile:SetScript("OnLeave", rowLeave)
+		tile:SetScript("OnMouseUp", rowClick)
+		tile.hoverable = true
+		tile.slotKey = slot
+		ov.tiles[k] = tile
+	end
+
+	-- prices
+	ov.notes = Kit.Text(root, F.small, C.muted, "LEFT")
+	ov.notes:SetPoint("TOPLEFT", root, "TOPLEFT", 0, -NOTES_Y)
+	ov.notes:SetWidth(CW)
+	ov.notes:SetJustifyV("TOP")
+end
+
+local function currentQuest(r)
+	for s, stage in ipairs(D.stages) do
+		for qi, q in ipairs(stage.quests) do
+			if not r.prog.done[s][qi] then return s, qi, q end
+		end
+	end
+end
+
+-- What a quest asks you to bring: its items, your class's component, and the T0 pieces it turns in
+local function questNeeds(q, class, faction)
+	local list = {}
+	for _, it in ipairs(q.items or {}) do list[#list + 1] = { id = T05:ResolveItem(it[1], faction), need = it[2] } end
+	if q.choice then
+		local id = D.classComponents[class] and D.classComponents[class][q.component]
+		if id then list[#list + 1] = { id = id, need = 1 } end
+	end
+	if q.ids == "CLASS" and q.t0 then
+		for _, slot in ipairs(q.t0) do list[#list + 1] = { id = D.sets[class][slot][1], need = 1 } end
+	end
+	return list
+end
+
+function UI:UpdateOverview(r, z)
+	local ov, acc = self.ov, self.accent
+	local totalQuests = 0
+	for _, st in ipairs(D.stages) do totalQuests = totalQuests + #st.quests end
+	local doneQuests = 0
+	for _, st in ipairs(r.stages) do doneQuests = doneQuests + st.done end
+
+	ov.hero.bar:SetColorTexture(acc[1], acc[2], acc[3], 1)
+	ov.heroLabel:SetText(r.own and "Left to pay" or "Total cost")
+	ov.heroValue:SetText(Kit.moneyBig(r.totalBest))
+	if r.own then
+		ov.heroSub:SetText(money(z.totalBest) .. paint("  from scratch", C.muted))
+		ov.progress:SetText(string.format("%d of %d quests turned in  ·  %d of 8 T0.5 pieces", doneQuests, totalQuests, r.prog.owned))
+		ov.fill:SetColorTexture(acc[1], acc[2], acc[3], 1)
+		ov.fill:SetWidth(max(1, floor(430 * doneQuests / totalQuests)))
+	else
+		ov.heroSub:SetText(paint("Planning mode: your own progress is only tracked on your character.", C.muted))
+		ov.progress:SetText("")
+		ov.fill:SetWidth(1)
+	end
+
+	local total = max(1, r.questGold + r.vendorGold + r.ahBest + r.t0Gold)
+	local x = 0
+	for i, p in ipairs(ov.parts) do
+		local v = r[p.key] or 0
+		local w = (v > 0) and max(2, floor(ov.splitW * v / total)) or 0
+		local seg = ov.segments[i]
+		seg:ClearAllPoints()
+		seg:SetPoint("TOPLEFT", ov.splitTrack, "TOPLEFT", x, 0)
+		seg:SetWidth(max(0.01, w))
+		if w == 0 then seg:Hide() else seg:Show() end
+		x = x + w
+		ov.legend[i]:SetText(money(v))
+	end
+
+	-- the route
+	local current
+	for s = 1, #D.stages do
+		if r.own and not r.prog.stageDone[s] then current = current or s end
+	end
+	for s, chip in ipairs(ov.chips) do
+		local st = r.stages[s]
+		local done = r.own and r.prog.stageDone[s]
+		chip.kicker:SetText("Stage " .. s)
+		chip.name:SetText(stageName(D.stages[s].title))
+		chip.quests:SetText(string.format("%d/%d quests", st.done, st.quests))
+		if done then
+			chip.state:SetText(paint("done", C.green))
+			chip.cost:SetText(TICK)
+			chip.edge:SetColor(C.green, 0.5)
+			chip.bg:SetColorTexture(C.card[1], C.card[2], C.card[3], 1)
+		else
+			chip.cost:SetText(stageCost(st))
+			if current == s then
+				chip.state:SetText(paint("you are here", acc))
+				chip.edge:SetColor(acc, 1)
+				chip.bg:SetColorTexture(acc[1] * 0.18 + 0.06, acc[2] * 0.18 + 0.07, acc[3] * 0.18 + 0.10, 1)
+			else
+				chip.state:SetText("")
+				chip.edge:SetColor(C.line, 0.9)
+				chip.bg:SetColorTexture(C.card[1], C.card[2], C.card[3], 1)
+			end
+		end
+	end
+
+	-- the next step
+	local card = ov.next
+	card.bar:SetColorTexture(acc[1], acc[2], acc[3], 1)
+	local s, qi, q = currentQuest(r)
+	for _, tile in ipairs(card.bring) do tile:Hide() end
+	card.gold:SetText("")
+	card.note:SetWidth(420)
+	if not q then
+		card.kicker:SetText(r.own and "All done" or "")
+		card.title:SetText(paint("The set is complete.", C.green))
+		card.note:SetText("Every quest of the chain is turned in.")
+	else
+		card.kicker:SetText(r.own and string.format("Next step  ·  stage %d, quest %d of %d", s, qi, #D.stages[s].quests)
+			or string.format("Where it starts  ·  stage %d", s))
+		card.title:SetText(T05:QuestTitle(q, s, r.class, r.faction))
+		local npc = T05:NPC(q.npc, r.faction)
+		card.note:SetText((npc and (paint(npc, C.text) .. ". ") or "") .. (q.note or ""))
+		if q.gold then card.gold:SetText(money(q.gold) .. paint(" to hand in", C.muted)) end
+		local needs = questNeeds(q, r.class, r.faction)
+		if #needs == 0 then card.note:SetWidth(CW - 40) end
+		for k, need in ipairs(needs) do
+			local tile = card.bring[k]
+			if not tile then break end
+			local have = T05CalcDB.useInv and (T05:Count(need.id)) or 0
+			tile.icon:SetItem(need.id, T05:ItemQuality(need.id), have < need.need)
+			tile.count:SetText(haveText(have, need.need))
+			tile.itemID = need.id
+			tile.tip = nil
+			tile:Show()
+		end
+	end
+
+	-- T0 pieces
+	local bySlot = {}
+	for _, p in ipairs(r.t0) do bySlot[p.slot] = p end
+	local set = D.sets[r.class]
+	ov.t0Hint:SetText(T05CalcDB.useInv and paint("Bind on Equip pieces can be bought on the AH", C.muted) or "")
+	for _, tile in ipairs(ov.tiles) do
+		local slot = tile.slotKey
+		local p = bySlot[slot]
+		local id = set[slot][1]
+		local quality = T05:ItemQuality(id)
+		tile.itemID = id
+		tile.name:SetText(T05:ItemName(id))
+		if not p then
+			tile.icon:SetItem(id, quality, true)
+			tile.slot:SetText(D.slotNames[slot] .. paint("  ·  turned in", C.muted))
+			tile.price:SetText(TICK .. " " .. paint("Done", C.green))
+			tile.edge:SetColor(C.green, 0.45)
+			tile.tip = { paint("This piece is already upgraded.", C.green) }
+		else
+			tile.icon:SetItem(id, quality, false)
+			tile.slot:SetText(D.slotNames[slot] .. paint("  ·  stage " .. p.stage, C.muted))
+			tile.tip = pieceTip(p)
+			if p.have then
+				tile.price:SetText(TICK .. " " .. paint("You have it", C.green))
+				tile.edge:SetColor(C.green, 0.75)
+			elseif p.bind == "BoP" then
+				tile.price:SetText(paint("Bind on Pickup", C.faint) .. paint("  ·  drops", C.faint))
+				tile.edge:SetColor(C.line, 0.9)
+			elseif p.price then
+				tile.price:SetText((p.boe and (paint("BoE ", C.blue)) or "") .. money(p.price))
+				tile.edge:SetColor(p.boe and C.blue or C.line, p.boe and 0.6 or 0.9)
+			elseif not (self.sources.source or self.sources.ahtg > 0) then
+				tile.price:SetText(paint("No price data", C.faint))
+				tile.edge:SetColor(C.line, 0.9)
+			else
+				tile.price:SetText(paint("Not on the AH", C.amber))
+				tile.edge:SetColor(C.line, 0.9)
+			end
+		end
+	end
+
+	-- prices: what is missing, said once
+	local lines = {}
+	local source = self.sources.source
+	if not (source or self.sources.ahtg > 0) then
+		lines[#lines + 1] = paint("No price source found. Install Auctionator and run a full scan at the auction house.", C.red)
+	else
+		if r.unpriced > 0 then
+			lines[#lines + 1] = paint(r.unpriced .. (r.unpriced == 1 and " item has" or " items have") .. " no price yet.", C.amber)
+				.. " Open the auction house and run a full scan in the Auctionator tab; this window updates when it ends."
+		end
+		if r.t0Unpriced > 0 and T05CalcDB.buyT0 ~= false then
+			lines[#lines + 1] = paint(r.t0Unpriced .. " T0 " .. (r.t0Unpriced == 1 and "piece has" or "pieces have"), C.amber)
+				.. " no AH price: a Bind on Pickup piece drops in the dungeons, and a Bind on Equip one was not listed at the last scan."
+		end
+	end
+	if T05.lastAtrError then lines[#lines + 1] = paint("Auctionator error: " .. T05.lastAtrError, C.red) end
+	if #lines == 0 then lines[1] = paint("Prices are up to date: everything you still need has one.", C.muted) end
+
+	-- reputation: it decides the Hallowed Brazier's price
+	local ad, adName = T05:Standing(D.factions.ARGENT_DAWN)
+	local brazier = money((T05:UnitPrice(22014)))
+	if ad and ad >= 6 then
+		table.insert(lines, 1, paint((adName or "Argent Dawn") .. "  ·  " .. T05:StandingLabel(ad), C.green) .. "   The Hallowed Brazier costs " .. brazier .. ".")
+	else
+		table.insert(lines, 1, paint((adName or "Argent Dawn") .. "  ·  " .. (ad and T05:StandingLabel(ad) or "not known yet"), C.amber)
+			.. "   Honored is needed to buy the Hallowed Brazier (" .. brazier .. " at Honored).")
+	end
+	if D.hasDuke and T05CalcDB.duke then
+		local cc, ccName = T05:Standing(D.factions.CENARION_CIRCLE)
+		table.insert(lines, 2, paint((ccName or "Cenarion Circle") .. "  ·  " .. (cc and T05:StandingLabel(cc) or "not known yet"), (cc and cc >= 5) and C.green or C.amber)
+			.. "   Friendly is needed for the medallion that lets you summon the Duke yourself.")
+	end
+	ov.notes:SetText(table.concat(lines, "\n"))
+	return NOTES_Y + ov.notes:GetStringHeight() + 14   -- how tall the overview is: the notes can run to several lines
+end
+
+---------------------------------------------------------------------------
+-- Chrome: header, tabs, the price badge, the footer
+---------------------------------------------------------------------------
+-- How much of what is still to buy has a price, and from which source
+local function countSources(r)
+	local n = { auctionator = 0, ahtg = 0, tsm = 0, priced = 0, total = 0, oldest = nil }
+	local function see(unit, src, age)
+		n.total = n.total + 1
+		if not unit then return end
+		n.priced = n.priced + 1
+		if src == T05.SRC_AUCTIONATOR then n.auctionator = n.auctionator + 1
+		elseif src == T05.SRC_AHTG then n.ahtg = n.ahtg + 1
+		elseif src == T05.SRC_TSM then n.tsm = n.tsm + 1 end
+		if age and (not n.oldest or age > n.oldest) then n.oldest = age end
+	end
+	for _, e in ipairs(r.items) do
+		if e.src == "ah" and e.missing > 0 then see(e.unit, e.unitSrc, e.age) end
+	end
+	if T05CalcDB.buyT0 ~= false then
+		for _, p in ipairs(r.t0) do
+			if not p.have and p.bind ~= "BoP" then see(p.price, p.priceSrc, p.age) end
+		end
+	end
+	return n
+end
+
+function UI:UpdateChrome(r, z)
+	local f, acc, class = self.frame, self.accent, r.class
+	local set = D.sets[class]
+	f.top:SetColorTexture(acc[1], acc[2], acc[3], 1)
+	classIconTexture(self.classIcon.tex, class)
+	self.classIcon.edge:SetColorTexture(acc[1], acc[2], acc[3], 1)
+	self.title:SetText(set.t05)
+	self.title:SetTextColor(acc[1], acc[2], acc[3], 1)
+	self.subtitle:SetText(paint(set.t0 .. " » " .. set.t05, C.text) .. paint("  ·  " .. T05:ClassName(class) .. ", " .. (r.faction == "H" and "Horde" or "Alliance"), C.muted))
+
+	for token, b in pairs(self.classButtons) do
+		if token == class then
+			b.edge:SetColor(Kit.classColor(token), 1)
+			b.icon:SetVertexColor(1, 1, 1, 1)
+		else
+			b.edge:SetColor(C.line, 0.9)
+			b.icon:SetVertexColor(0.55, 0.55, 0.6, 1)
+		end
+	end
+	for key, b in pairs(self.factionButtons) do
+		local on = (key == r.faction)
+		b:SetActive(on, key == "H" and C.red or C.blue)
+		local c = on and (key == "H" and { 1, 0.45, 0.42 } or { 0.5, 0.72, 1 }) or C.muted
+		b.label:SetTextColor(c[1], c[2], c[3], 1)
+	end
+	local mine = (class == T05:PlayerClass() and r.faction == T05:PlayerFaction())
+	self.meButton:SetLabel(mine and paint("Showing my character", C.muted) or paint("Back to my character", C.text))
+	self.meButton.wash:SetColorTexture(1, 1, 1, 0)
+
+	local tab = currentTab()
+	for key, b in pairs(self.tabButtons) do b:SetActive(key == tab, acc) end
+	for _, t in ipairs(self.toggles) do t:Update(acc) end
+
+	-- the badge
+	local n = countSources(r)
+	self.sources = n
+	local badge = self.badge
+	local source, color
+	if n.auctionator > 0 or T05:HasAuctionator() then source = "Auctionator"
+	elseif n.ahtg > 0 then source = "Auction House To Go"
+	elseif n.tsm > 0 or T05:HasTSM() then source = "TradeSkillMaster"
+	end
+	n.source = source
+	local text
+	if not source then
+		color, text = C.red, "No prices: install Auctionator and scan"
+	elseif n.total == 0 then
+		color, text = C.green, source .. "  ·  nothing left to price"
+	else
+		local old = n.oldest and n.oldest >= 3
+		color = (n.priced < n.total) and C.amber or (old and C.amber or C.green)
+		text = string.format("%s  ·  %d of %d priced", source, n.priced, n.total)
+		if n.oldest then text = text .. string.format("  ·  scan %d day%s old", n.oldest, n.oldest == 1 and "" or "s") end
+		if n.ahtg > 0 and source ~= "Auction House To Go" then text = text .. "  ·  + Auction House To Go" end
+	end
+	badge.dot:SetColorTexture(color[1], color[2], color[3], 1)
+	badge.text:SetText(text)
+	badge.tip = { "Prices",
+		"Read at " .. (T05.lastRead or "?") .. ". They are read again when this window opens, while the auction house is open, and when a scan ends.",
+		"Auctionator is the main source. Auction House To Go's saved prices fill in what Auctionator has not seen (they are written when you log out or reload), then TradeSkillMaster.",
+		"Click to read them again." }
+	self.stamp:SetText("v" .. T05.version)
 end
 
 ---------------------------------------------------------------------------
 -- Quests tab
 ---------------------------------------------------------------------------
-function UI:BuildQuests(r, z, rows)
+-- A row for an item: what is needed, what you have, its price, what it costs
+local function itemRow(id, qty, e, opts)
+	opts = opts or {}
+	local have = T05CalcDB.useInv and (T05:Count(id)) or 0
+	local row = { kind = "item", icon = id, quality = T05:ItemQuality(id), itemID = id, indent = opts.indent, zebra = opts.zebra,
+		text = qty .. "x " .. T05:ItemName(id) .. (opts.suffix or "") }
+	if not e then e = { id = id, need = qty, have = have, missing = max(0, qty - have), src = "farm" } end
+	local view = { id = id, need = qty, have = have, missing = max(0, qty - have), src = e.src, unit = e.unit, unitSrc = e.unitSrc,
+		age = e.age, craft = e.craft, craftParts = e.craftParts, craftNpc = e.craftNpc, craftYield = e.craftYield, best = e.best,
+		bestSrc = e.bestSrc, where = e.where }
+	row.tip = priceTip(view)
+	row.c1 = opts.done and paint("turned in", C.faint) or haveText(have, qty)
+	if opts.done then
+		row.c2, row.c3, row.c4 = "", "", ""
+	elseif e.src == "farm" then
+		row.c4 = paint("farm", C.faint)
+	elseif e.src == "vendor" then
+		row.c2 = paint(e.unitSrc == T05.VENDOR_SCANNED and "vendor" or "vendor (est.)", C.faint)
+		row.c4 = money((e.unit or 0) * qty)
+	else
+		local craftWins = e.craft and e.bestSrc == "craft"
+		row.c2 = e.unit and (craftWins and paint(T05.PlainMoney(e.unit), C.faint) or money(e.unit)) or paint("no price", C.amber)
+		if D.items[id] and D.items[id].craft then
+			row.c3 = e.craft and (craftWins and money(e.craft) or paint(T05.PlainMoney(e.craft), C.faint)) or paint("?", C.faint)
+		end
+		row.c4 = e.best and money(e.best * qty) or paint("?", C.faint)
+	end
+	if opts.done then row.dim = true end
+	return row
+end
+
+-- A row for a T0 piece you turn in
+local function pieceRow(p, opts)
+	opts = opts or {}
+	local name = T05:ItemName(p.t0)
+	local row = { kind = "item", icon = p.t0, quality = T05:ItemQuality(p.t0), itemID = p.t0, indent = opts.indent, zebra = opts.zebra,
+		text = name .. paint("  »  ", C.faint) .. paint(T05:ItemName(p.t05), C.muted), tip = pieceTip(p) }
+	if opts.done then
+		row.c1, row.c2, row.c4, row.dim = paint("turned in", C.faint), "", "", true
+		return row
+	end
+	if opts.owned05 then
+		row.c1 = paint("T0.5 ", C.green) .. TICK
+	else
+		row.c1 = p.have and (TICK .. paint(" have", C.green)) or paint("0/1", C.amber)
+	end
+	if p.have then
+		row.c2, row.c4 = "", ""
+	elseif p.bind == "BoP" then
+		row.c2, row.c4 = paint("Bind on Pickup", C.faint), paint("drops", C.faint)
+	elseif p.price then
+		row.c2 = (p.boe and paint("BoE ", C.blue) or "") .. money(p.price)
+		row.c4 = p.cost and money(p.cost) or paint("not counted", C.faint)
+	else
+		row.c2, row.c4 = paint("no listing", C.amber), paint("?", C.faint)
+	end
+	return row
+end
+
+function UI:QuestRows(r, z, rows)
 	local class, faction = r.class, r.faction
 	local set = D.sets[class]
 	local byId = {}
 	for _, e in ipairs(z.items) do byId[e.id] = e end
+	local t0 = {}
+	for _, p in ipairs(r.t0) do t0[p.t0] = p end
 	local function add(s) rows[#rows + 1] = s end
 
-	add({ text = GREY .. "Line costs calculated from scratch|r",
-		c1 = GOLD .. "Owned|r", c2 = GOLD .. "AH price|r", cf = GOLD .. "Crafting|r", cm = GOLD .. "AH cost|r",
-		c3 = GOLD .. "Cost used|r" })
-
+	add({ kind = "colhead", c1 = "Have", c2 = "AH price", c3 = "Craft", c4 = "Cost" })
 	local currentFound = false
+	local openStage
+	for s = 1, #D.stages do
+		if r.own and not r.prog.stageDone[s] then openStage = openStage or s end
+	end
 	for s, stage in ipairs(D.stages) do
-		-- stage cost from scratch
-		local cost = 0
-		for _, q in ipairs(stage.quests) do
-			cost = cost + (q.gold or 0)
-			for _, it in ipairs(q.items or {}) do
-				local e = byId[T05:ResolveItem(it[1], faction)]
-				if e and e.src ~= "farm" then cost = cost + (e.best or e.unit or 0) * it[2] end
-			end
-		end
-		if T05CalcDB.duke and s == D.dukeStage then
-			for _, it in ipairs(D.dukeExtras) do
-				local e = byId[it[1]]
-				if e then cost = cost + (e.best or 0) * it[2] end
-			end
-		end
-		local sdone = r.prog.stageDone[s]
-		add({ text = "" })
-		add({ text = stage.title, font = GameFontNormal, c1 = r.own and (sdone and ICON_OK or "") or "",
-			c3 = money(cost), tip = { stage.title, "Estimated stage cost from scratch: " .. T05.PlainMoney(cost) } })
+		local st = r.stages[s]
+		local done = r.own and r.prog.stageDone[s]
+		add({ kind = "gap" })
+		add({ kind = "section", anchor = (s == openStage), text = string.format("Stage %d  ·  %s", s, stageName(stage.title)),
+			c3 = done and paint("done", C.green) or paint(string.format("%d of %d quests", st.done, st.quests), C.muted),
+			c4 = done and TICK or stageCost(z.stages[s]),
+			tip = { stage.title, "What the whole stage costs from scratch: " .. T05.PlainMoney(z.stages[s].cost) } })
 
 		for qi, q in ipairs(stage.quests) do
-			local done = r.prog.done[s][qi]
-			local mark = DOT
+			local isDone = r.prog.done[s][qi]
+			local state = "todo"
 			if r.own then
-				if done then mark = ICON_OK
-				elseif not currentFound then mark = ICON_WAIT; currentFound = true end
+				if isDone then state = "done" elseif not currentFound then state = "current"; currentFound = true end
 			end
 			local ids = T05:QuestIDs(q, s, class, faction)
 			local title = T05:QuestTitle(q, s, class, faction)
 			local npc = T05:NPC(q.npc, faction)
 			local tip = { title }
-			if title ~= q.name then tip[#tip + 1] = GREY .. q.name .. "|r" end
-			tip[#tip + 1] = GOLD .. "NPC:|r " .. (npc or "?")
-			if q.gold then tip[#tip + 1] = GOLD .. "Gold required:|r " .. T05.PlainMoney(q.gold) end
+			if title ~= q.name then tip[#tip + 1] = paint(q.name, C.muted) end
+			tip[#tip + 1] = paint("NPC: ", C.gold) .. (npc or "?")
+			if q.gold then tip[#tip + 1] = paint("Gold to hand in: ", C.gold) .. T05.PlainMoney(q.gold) end
 			if q.note then tip[#tip + 1] = q.note end
-			tip[#tip + 1] = GREY .. "ID: " .. table.concat(ids, ", ") .. "|r"
-			add({ text = mark .. " " .. (done and GREY or WHITE) .. title .. "|r" .. GREY .. "  - " .. (npc or "") .. "|r",
-				indent = 1, c3 = q.gold and money(q.gold) or nil, tip = tip })
+			tip[#tip + 1] = paint("Quest ID " .. table.concat(ids, ", "), C.faint)
+			add({ kind = "quest", state = state, tip = tip,
+				text = (isDone and paint(title, C.faint) or paint(title, state == "current" and C.gold or C.text))
+					.. paint("   " .. (npc or ""), C.faint),
+				c4 = (q.gold and not isDone) and money(q.gold) or nil })
 
+			local zebra = false
 			for _, it in ipairs(q.items or {}) do
-				local id, qty = T05:ResolveItem(it[1], faction), it[2]
-				local e = byId[id] or { id = id, need = qty, have = 0, missing = qty, src = "farm" }
-				local have = T05CalcDB.useInv and (T05:Count(id)) or 0
-				local line = (e.src ~= "farm" and e.best) and money(e.best * qty) or ""
-				local re = { id = id, need = qty, have = have, missing = math.max(0, qty - have), src = e.src,
-					unit = e.unit, unitSrc = e.unitSrc, age = e.age, craft = e.craft, craftParts = e.craftParts,
-					craftNpc = e.craftNpc, craftYield = e.craftYield, best = e.best, bestSrc = e.bestSrc, where = e.where }
-				add({ icon = T05:ItemIcon(id), itemID = id, indent = 2,
-					text = qty .. "x " .. T05:ItemName(id),
-					c1 = done and (GREY .. "turned in|r") or haveText(have, qty),
-					c2 = unitText(re), cf = craftText(re), cm = ahCost(re, qty), c3 = line, tip = priceTip(re) })
+				local id = T05:ResolveItem(it[1], faction)
+				add(itemRow(id, it[2], byId[id], { indent = 1, done = isDone, zebra = zebra }))
+				zebra = not zebra
 			end
 
 			if q.name == "Three Kings of Flame" and T05CalcDB.duke and D.hasDuke then
 				for _, it in ipairs(D.dukeExtras) do
-					local e = byId[it[1]]
-					if e then
-						local have = T05CalcDB.useInv and (T05:Count(it[1])) or 0
-						add({ icon = T05:ItemIcon(it[1]), itemID = it[1], indent = 2,
-							text = it[2] .. "x " .. T05:ItemName(it[1]) .. GREY .. " (Duke)|r",
-							c1 = done and (GREY .. "-|r") or haveText(have, it[2]), c2 = unitText(e), cf = craftText(e),
-							cm = ahCost(e, it[2]),
-							c3 = e.best and money(e.best * it[2]) or "", tip = priceTip(e) })
-					end
+					add(itemRow(it[1], it[2], byId[it[1]], { indent = 1, done = isDone, zebra = zebra, suffix = paint(" (Duke)", C.faint) }))
+					zebra = not zebra
 				end
 			end
 
 			if q.choice then
-				-- the component version depends on the class: show it first
+				-- the version of the component depends on the class: yours first
 				local mine = D.classComponents[class] and D.classComponents[class][q.component]
 				local list = {}
 				for _, opt in ipairs(q.choice) do
 					if opt.item == mine then table.insert(list, 1, opt) else list[#list + 1] = opt end
 				end
 				for _, opt in ipairs(list) do
-					local have = T05CalcDB.useInv and (T05:Count(opt.item)) or 0
 					local isMine = (opt.item == mine)
-					add({ icon = T05:ItemIcon(opt.item), itemID = opt.item, indent = 2,
-						text = (isMine and (GOLD .. "For you:|r ") or (GREY .. "other class:|r ")) .. (isMine and WHITE or GREY)
-							.. T05:ItemName(opt.item) .. "|r" .. GREY .. " - " .. opt.where .. "|r",
-						c1 = (have > 0 and not done) and haveText(have, 1) or "",
-						c3 = isMine and (GREY .. (opt.boss:match("^(.-) %-") or opt.boss) .. "|r") or nil,
-						tip = { "Location: " .. opt.where, "Boss to summon next: " .. opt.boss,
-							isMine and (GREEN .. "Expected version for your class (according to guides).|r")
-								or (GREY .. "Another class's version.|r") } })
+					local have = T05CalcDB.useInv and (T05:Count(opt.item)) or 0
+					add({ kind = "item", indent = 1, zebra = zebra, icon = opt.item, quality = T05:ItemQuality(opt.item), itemID = opt.item,
+						dim = not isMine,
+						text = (isMine and paint("For you:  ", C.gold) or paint("Other class:  ", C.faint))
+							.. paint(T05:ItemName(opt.item), isMine and C.text or C.faint) .. paint("   " .. opt.where, C.faint),
+						c1 = (isMine and not isDone) and haveText(have, 1) or "",
+						c4 = isMine and paint((opt.boss:match("^(.-) %-") or opt.boss), C.muted) or nil,
+						tip = { "Where: " .. opt.where, "The boss you summon next: " .. opt.boss,
+							isMine and paint("The version for your class, according to the guides.", C.green) or paint("Another class's version.", C.faint) } })
+					zebra = not zebra
 				end
 			end
 
 			if q.ids == "CLASS" and q.t0 then
 				if D.isForever and D.specVersions[class] then
-					add({ text = GOLD .. "Reward choice by spec:|r " .. D.specVersions[class], indent = 2, wide = true,
-						tip = { "Specialization versions (WoW Forever)", D.specVersions[class],
-							"The cost is the same whichever version you pick." } })
+					add({ kind = "note", indent = 1, text = paint("Reward by specialization: ", C.gold) .. D.specVersions[class],
+						tip = { "Specialization versions (WoW Forever)", D.specVersions[class], "The cost is the same whichever version you pick." } })
 				end
 				for _, slot in ipairs(q.t0) do
-					local t0id, t05id = set[slot][1], set[slot][2]
-					local owned05 = r.own and T05:HasItem(t05id)
-					local have0 = T05:HasItem(t0id)
-					add({ icon = T05:ItemIcon(t0id), itemID = t0id, indent = 2,
-						text = T05:ItemName(t0id) .. GREY .. "  » |r" .. T05:ItemName(t05id),
-						c1 = owned05 and (GREEN .. "T0.5|r " .. ICON_OK) or (T05CalcDB.useInv and (have0 and ICON_OK or ICON_NO) or ""),
-						c3 = GREY .. D.slotNames[slot] .. "|r",
-						tip = { "T0 piece to turn in: " .. T05:ItemName(t0id), "Reward: " .. T05:ItemName(t05id) } })
+					local p = t0[set[slot][1]] or { t0 = set[slot][1], t05 = set[slot][2], slot = slot, stage = s, have = false, bind = T05:BindType(set[slot][1]) }
+					local owned05 = r.own and T05:HasItem(set[slot][2])
+					add(pieceRow(p, { indent = 1, zebra = zebra, owned05 = owned05, done = isDone }))
+					zebra = not zebra
 				end
 			end
 		end
@@ -619,105 +1064,107 @@ function UI:BuildQuests(r, z, rows)
 end
 
 ---------------------------------------------------------------------------
--- Items tab
+-- Shopping list tab
 ---------------------------------------------------------------------------
-function UI:BuildItems(r, z, rows)
+function UI:ShoppingRows(r, z, rows)
 	local function add(s) rows[#rows + 1] = s end
-	local inv = T05CalcDB.useInv
-
-	add({ text = GREY .. "Still to do: turned-in quests ignored" .. (inv and ", inventory deducted" or "") .. "|r",
-		c1 = GOLD .. "Owned|r", c2 = GOLD .. "AH price|r", cf = GOLD .. "Crafting|r", cm = GOLD .. "Missing (AH)|r",
-		c3 = GOLD .. "Cost used|r" })
+	add({ kind = "note", text = paint("Of the AH and craft prices, the brighter one is the cheaper, and it is the one counted. Hover a row for details.", C.muted) })
+	add({ kind = "colhead", c1 = "Have", c2 = "AH price", c3 = "Craft", c4 = "Cost" })
 
 	local groups = {
-		{ src = "ah", title = "Auction House (Auctionator prices)" },
-		{ src = "vendor", title = "Vendor purchases" },
-		{ src = "farm", title = "To collect (quest items and loot)" },
+		{ src = "ah", title = "Buy at the auction house" },
+		{ src = "t0", title = "T0 pieces to turn in" },
+		{ src = "vendor", title = "Buy from vendors" },
+		{ src = "farm", title = "Quest items and loot to collect" },
 	}
 	for _, g in ipairs(groups) do
-		local list, sum, sumBuy = {}, 0, 0
-		for _, e in ipairs(r.items) do
-			if e.src == g.src then
-				list[#list + 1] = e
-				sum = sum + (e.total or 0)
-				sumBuy = sumBuy + (e.totalBuy or 0)
+		local list, sum = {}, 0
+		if g.src == "t0" then
+			for _, p in ipairs(r.t0) do list[#list + 1] = p; sum = sum + (p.cost or 0) end
+		else
+			for _, e in ipairs(r.items) do
+				if e.src == g.src then list[#list + 1] = e; sum = sum + (e.total or 0) end
 			end
 		end
 		if #list > 0 then
-			add({ text = "" })
-			add({ text = g.title, font = GameFontNormal, c3 = (g.src ~= "farm") and money(sum) or nil,
-				cm = (g.src == "ah") and money(sumBuy) or nil })
+			add({ kind = "gap" })
+			add({ kind = "section", text = g.title .. paint("   " .. #list, C.faint),
+				c4 = (g.src ~= "farm") and money(sum) or nil })
+			local zebra = false
 			for _, e in ipairs(list) do
-				local cost
-				if g.src == "farm" then
-					cost = GREY .. "farm|r"
-				elseif e.missing == 0 then
-					cost = GREEN .. "OK|r"
-				elseif e.total then
-					cost = money(e.total)
+				if g.src == "t0" then
+					add(pieceRow(e, { zebra = zebra }))
 				else
-					cost = GREY .. "?|r"
+					local row = itemRow(e.id, e.need, e, { zebra = zebra, suffix = paint("   stage " .. e.stage, C.faint) })
+					row.c1 = haveText(e.have, e.need)
+					row.tip = priceTip(e)
+					if e.src ~= "farm" then
+						if e.missing == 0 then
+							row.dim = true
+							row.c4 = paint("have enough", C.green)
+						elseif e.total then
+							row.c4 = money(e.total)
+						end
+					end
+					add(row)
 				end
-				add({ icon = T05:ItemIcon(e.id), itemID = e.id, indent = 1,
-					text = e.need .. "x " .. T05:ItemName(e.id) .. GREY .. "  (stage " .. e.stage .. ")|r",
-					c1 = haveText(e.have, e.need), c2 = (g.src == "farm") and "" or unitText(e), cf = craftText(e),
-					cm = ahCost(e, e.missing), c3 = cost,
-					tip = priceTip(e) })
+				zebra = not zebra
 			end
 		end
 	end
 
-	if #r.t0 > 0 then
-		add({ text = "" })
-		add({ text = "T0 pieces (Bind on Pickup, loot them in dungeons)", font = GameFontNormal })
-		for _, p in ipairs(r.t0) do
-			add({ icon = T05:ItemIcon(p.t0), itemID = p.t0, indent = 1,
-				text = T05:ItemName(p.t0) .. GREY .. "  (stage " .. p.stage .. ")|r",
-				c1 = inv and (p.have and (GREEN .. "1/1|r") or (ORANGE .. "0/1|r")) or "1",
-				c3 = GREY .. D.slotNames[p.slot] .. "|r" })
-		end
+	add({ kind = "gap" })
+	add({ kind = "total", text = "Still to pay", c4 = money(r.totalBest),
+		tip = { "Still to pay", "Quest gold: " .. T05.PlainMoney(r.questGold), "Vendors: " .. T05.PlainMoney(r.vendorGold),
+			"Auction house (the cheaper of buying and crafting): " .. T05.PlainMoney(r.ahBest),
+			"T0 pieces on the AH: " .. T05.PlainMoney(r.t0Gold),
+			"If you bought every material instead of crafting: " .. T05.PlainMoney(r.totalBuy) } })
+	if r.ahBuy > r.ahBest then
+		add({ kind = "note", text = paint("Crafting instead of buying saves " .. T05.PlainMoney(r.ahBuy - r.ahBest) .. ".", C.green) })
 	end
-
-	add({ text = "" })
-	add({ text = "Total remaining", font = GameFontNormal, c3 = money(r.totalBest), cm = money(r.totalBuy),
-		tip = { "Total remaining", "Quest gold: " .. T05.PlainMoney(r.questGold),
-			"Vendor: " .. T05.PlainMoney(r.vendorGold), "AH (cost used): " .. T05.PlainMoney(r.ahBest),
-			"If everything is bought on the AH: " .. T05.PlainMoney(r.totalBuy) } })
 end
 
 ---------------------------------------------------------------------------
 -- Refresh
 ---------------------------------------------------------------------------
+function UI:Toggle()
+	self:Create()
+	if self.frame:IsShown() then self.frame:Hide() else self.frame:Show() end
+end
+
 function UI:Refresh()
 	if not self.frame then return end
 	local class, faction = T05.viewClass or T05:PlayerClass(), T05.viewFaction or T05:PlayerFaction()
 	if not D.sets[class] then class = "WARRIOR" end
 	T05.viewClass, T05.viewFaction = class, faction
-
-	for token, b in pairs(self.classButtons) do
-		if token == class then b.sel:Show() else b.sel:Hide() end
-	end
-	self.factionButton:SetText(faction == "H" and "|cffff5050Horde|r" or "|cff5090ffAlliance|r")
-	local tab = T05CalcDB.tab or "summary"
-	for key, b in pairs(self.tabButtons) do
-		if key == tab then b:LockHighlight() else b:UnlockHighlight() end
-	end
-	self.checkInv:SetChecked(T05CalcDB.useInv)
-	self.checkDuke:SetChecked(T05CalcDB.duke)
-	self.checkAH:SetChecked(T05CalcDB.ahOnly)
+	self.accent = Kit.classColor(class)
 
 	T05.lastAtrError = nil
 	local r, z = T05:Report(class, faction)
 	T05.lastRead = date and date("%H:%M:%S") or "?"
-	local rows = {}
-	if tab == "quests" then
-		self:BuildQuests(r, z, rows)
-	elseif tab == "items" then
-		self:BuildItems(r, z, rows)
+	self:UpdateChrome(r, z)
+
+	local tab = currentTab()
+	if tab == "overview" then
+		self.list:Hide()
+		self.ov.root:Show()
+		self.scroll:SetContentHeight(max(OVERVIEW_H, self:UpdateOverview(r, z)))
 	else
-		self:BuildSummary(r, z, rows)
+		self.ov.root:Hide()
+		self.list:Show()
+		local rows = {}
+		if tab == "quests" then self:QuestRows(r, z, rows) else self:ShoppingRows(r, z, rows) end
+		self:SetRows(rows)
+		-- the Quests tab opens at the stage you are on, not at stage 1 (but a refresh while you read does not move it)
+		if self.jump and tab == "quests" and self.anchorY then self.scroll:ScrollTo(self.anchorY - 6) end
 	end
-	self:SetRows(rows)
+	self.jump = false
+
+	-- rows and tiles are reused, so a tooltip that is open now describes whatever was in that row a moment ago
+	local owner = GameTooltip:IsShown() and GameTooltip:GetOwner()
+	if owner and owner.hoverable then
+		if owner:IsVisible() and (owner.itemID or owner.tip) then rowEnter(owner) else GameTooltip:Hide() end
+	end
 end
 
 ---------------------------------------------------------------------------
@@ -732,7 +1179,7 @@ function T05:SetupLauncher()
 		icon = "Interface\\Icons\\INV_Misc_Coin_01",
 		OnClick = function() UI:Toggle() end,
 		OnTooltipShow = function(tt)
-			tt:AddLine("T0.5 - Costs")
+			tt:AddLine("T0.5 Calc")
 			tt:AddLine("Click: open / close", 1, 1, 1)
 		end,
 	})

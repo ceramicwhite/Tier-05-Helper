@@ -1,0 +1,8 @@
+# Build output (rebuild with scripts/package.sh) and macOS/Lua junk
+dist/
+.DS_Store
+luac.out
+
+# Local tool state
+.omc/
+.omx/

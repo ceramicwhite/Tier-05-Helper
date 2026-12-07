@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.0
+
+- **Resize the window by its bottom right corner.** Drag sideways to make everything larger or smaller, and up or down to show more or less of the list. The size is remembered.
+- **The window can be dragged partly off the screen.** It used to stop at the screen's edges. A strip of it always stays on the screen, and `/t05 reset` puts it back in the middle at its normal size.
+- **Save as Auctionator lists** now makes one shopping list for each stage, "T0.5 Calc - Stage 1 - Bracers" to "T0.5 Calc - Stage 4 - Helm and Chest", so you can buy for the stage you are on. What you already own is taken off the earliest stage that needs it, and a stage with nothing left to buy gets an empty list. The single "T0.5 Calc" list from before is no longer updated: delete it in Auctionator.
+
 ## 0.5.1
 
 - The README that comes with the addon is new, written around the four tabs with a screenshot of each: what the Overview, Quests, Shopping list and Sets tabs show, the slash commands, where the prices come from and how the cost is worked out.

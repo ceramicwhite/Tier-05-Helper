@@ -39,7 +39,7 @@ Quests are marked the way the game marks them: a gold **!** to pick up, a grey *
 Sections for the **auction house**, the **Tier 0 pieces**, **vendors** and **what you collect yourself**, each ending in a **Total** bar.
 
 - **Search the AH for all of it** searches for everything you still have to buy, with the amounts, in Auctionator's Shopping tab, in one go.
-- **Save as Auctionator list** keeps the same list in Auctionator as "T0.5 Calc", to run whenever you like.
+- **Save as Auctionator lists** keeps it in Auctionator as one list for each stage, to run whenever you like.
 - Anything that is cheaper to craft is searched for as its reagents.
 
 ## Sets: every piece, every version
@@ -81,7 +81,8 @@ Optional, and used when you have them:
 - `/t05 quests` every quest and whether the game says it is turned in
 - `/t05 price` re-reads the prices and says where they came from
 - `/t05 class druid` and `/t05 faction horde` look at another class or faction
-- `/t05 scale 0.8` makes the window smaller or larger
+- `/t05 scale 0.8` makes the window smaller or larger (or drag its bottom right corner)
+- `/t05 reset` puts the window back in the middle at its normal size
 - `/t05 minimap` hides or shows the minimap button
 
 ## Questions

@@ -340,7 +340,7 @@ function Kit.Scroll(parent, contentWidth)
 	sf:EnableMouseWheel(true)
 	sf:SetScript("OnMouseWheel", function(self, delta) self:ScrollTo(self:GetVerticalScroll() - delta * 54) end)
 	sf:SetScript("OnVerticalScroll", sync)
-	sf:SetScript("OnSizeChanged", sync)
+	sf:SetScript("OnSizeChanged", function(self) self:ScrollTo(self:GetVerticalScroll()) end)   -- a taller window ends the list sooner
 
 	thumb:SetScript("OnMouseDown", function(self)
 		local _, y = GetCursorPosition()

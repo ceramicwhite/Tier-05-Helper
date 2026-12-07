@@ -57,7 +57,7 @@ Everything you still have to get, in sections: **the auction house**, **the Tier
 Two buttons at the top use Auctionator:
 
 - **Search the AH for all of it** (at the auction house) searches for everything you still have to buy, with the amounts, all at once in Auctionator's Shopping tab.
-- **Save as Auctionator list** saves the same list as "T0.5 Calc" in Auctionator, to run whenever you like. It replaces the last one.
+- **Save as Auctionator lists** saves it in Auctionator as one list for each stage, "T0.5 Calc - Stage 1 - Bracers" and so on, to run whenever you like. They replace the last ones. What you already own is taken off the earliest stage that needs it.
 
 An item that is cheaper to craft than to buy is searched for as its reagents, and the Bind on Equip Tier 0 pieces you do not have are on the list when the switch below is on.
 
@@ -144,6 +144,7 @@ Running from a clone of this repository instead: the game wants the folder to be
 - `/t05 class druid`: view another class (warrior, paladin, hunter, rogue, priest, shaman, mage, warlock, druid).
 - `/t05 faction horde`: view the other faction.
 - `/t05 scale 0.8`: make the window smaller or larger (0.5 to 1.5).
+- `/t05 reset`: put the window back in the middle of the screen at its normal size.
 - `/t05 minimap`: hide the minimap button, or show it again. Drag it to move it round the minimap.
 
 ## If something looks wrong
@@ -151,7 +152,7 @@ Running from a clone of this repository instead: the game wants the folder to be
 - **A price is missing or old**: open the auction house and run a full scan in Auctionator. The window updates when it ends. `/t05 price` says what has a price and where it came from.
 - **A quest is not checked off**: `/t05 quests` lists each quest with what the game says about it, which is what the window reads.
 - **A Tier 0 piece says "Not on the AH"**: nobody had it listed at your last scan. It may be Bind on Equip and just rare; try again after a new scan.
-- **The window is too big or small**: `/t05 scale 0.8`.
+- **The window is too big or small**: drag its bottom right corner (sideways to scale it, up or down to show more or less), or type `/t05 scale 0.8`. It can be dragged partly off the screen; `/t05 reset` brings it back.
 
 ## Good to know
 

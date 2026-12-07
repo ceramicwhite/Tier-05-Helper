@@ -13,8 +13,13 @@ local UI = {}
 T05.UI = UI
 
 local floor, max, min = math.floor, math.max, math.min
+local function clamp(v, lo, hi) return max(lo, min(hi, v)) end
 
-local W, H = 800, 700
+local W, H = 800, 700                        -- the layout's width, and the height it opens at
+local MIN_H, MAX_H = 360, 1200               -- how short and tall the corner grip can make it
+local MIN_SCALE, MAX_SCALE = 0.5, 1.5        -- the same limits as /t05 scale
+local KEEP = 40                              -- how much of the window stays on the screen, at least
+local function savedScale() return clamp(tonumber(T05CalcDB.scale) or 1, MIN_SCALE, MAX_SCALE) end
 local PAD = 16
 local CW = W - PAD - 26                      -- width of what scrolls
 local SCROLL_TOP, SCROLL_BOTTOM = 152, 50    -- where the scrolled area starts, and the space under it
@@ -384,23 +389,23 @@ function UI:Create()
 
 	local f = CreateFrame("Frame", "T05CalcFrame", UIParent)
 	self.frame = f
-	f:SetSize(W, H)
+	f:SetSize(W, clamp(tonumber(db.height) or H, MIN_H, MAX_H))
 	f:SetFrameStrata("HIGH")
 	f:SetToplevel(true)
-	f:SetClampedToScreen(true)
-	f:SetMovable(true)
+	f:SetMovable(true)                      -- not clamped: part of it may be dragged off the screen
 	f:EnableMouse(true)
 	f:RegisterForDrag("LeftButton")
 	f:SetScript("OnDragStart", f.StartMoving)
 	f:SetScript("OnDragStop", function(self)
 		self:StopMovingOrSizing()
-		local point, _, rel, x, y = self:GetPoint()
-		T05CalcDB.pos = { point, rel, x, y }
+		self:SetUserPlaced(false)           -- we save the place and size ourselves, not the game's layout cache
+		UI:SavePosition()
 	end)
+	f:SetScale(savedScale())                -- not ApplyScale: the saved offsets are already in this scale's units
+	f:ClearAllPoints()                      -- a second anchor, from the game's layout cache, would stretch the window
 	if db.pos then f:SetPoint(db.pos[1], UIParent, db.pos[2], db.pos[3], db.pos[4]) else f:SetPoint("CENTER") end
-	self:ApplyScale()
 	f:Hide()
-	f:SetScript("OnShow", function() UI.jump = true; UI:Refresh() end)
+	f:SetScript("OnShow", function() UI.jump = true; UI:KeepReachable(); UI:Refresh() end)
 	tinsert(UISpecialFrames, "T05CalcFrame")
 
 	f.bg = Kit.Fill(f, C.bg, 0.98)
@@ -427,6 +432,54 @@ function UI:Create()
 	self:CreateHead(f)
 	self:CreateShopButtons()
 	self:CreateOverview(sf.content)
+	self:CreateGrip(f)
+end
+
+function UI:SavePosition()
+	local point, _, rel, x, y = self.frame:GetPoint()
+	T05CalcDB.pos = { point, rel, x, y }
+end
+
+-- The bottom right corner resizes the window. The layout is a fixed width, so dragging sideways scales all of it, and dragging up or
+-- down changes how much of the list shows. The top left corner stays put, so the corner follows the mouse.
+function UI:CreateGrip(f)
+	local grip = CreateFrame("Button", nil, f)
+	grip:SetSize(14, 14)
+	grip:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -1, 1)
+	grip:SetNormalTexture("Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Up")
+	grip:SetHighlightTexture("Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Highlight")
+	grip:SetPushedTexture("Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Down")
+	local function cursor()
+		local x, y = GetCursorPosition()
+		local s = UIParent:GetEffectiveScale()
+		return x / s, y / s
+	end
+	local function stop(self)
+		if not self:GetScript("OnUpdate") then return end
+		self:SetScript("OnUpdate", nil)
+		-- rounded: the client keeps the scale in single precision (0.8 comes back as 0.80000001...)
+		T05CalcDB.scale, T05CalcDB.height = floor(f:GetScale() * 100 + 0.5) / 100, floor(f:GetHeight() + 0.5)
+		UI:SavePosition()
+	end
+	grip:SetScript("OnMouseDown", function(self, button)
+		if button ~= "LeftButton" then return end
+		local s = f:GetScale()
+		local left, top = f:GetLeft() * s, f:GetTop() * s                  -- in UIParent's units
+		local x, y = cursor()
+		local dx, dy = left + W * s - x, y - (top - f:GetHeight() * s)     -- where on the corner it was taken hold of
+		self:SetScript("OnUpdate", function()
+			-- the button can be let go while the window is hidden, and then no OnMouseUp comes
+			if IsMouseButtonDown and not IsMouseButtonDown("LeftButton") then return stop(self) end
+			local cx, cy = cursor()
+			local scale = clamp(floor((cx + dx - left) / W * 100 + 0.5) / 100, MIN_SCALE, MAX_SCALE)
+			f:SetScale(scale)
+			f:SetHeight(clamp(floor((top - (cy - dy)) / scale + 0.5), MIN_H, MAX_H))
+			f:ClearAllPoints()
+			f:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", left / scale, top / scale)
+		end)
+	end)
+	grip:SetScript("OnMouseUp", stop)
+	self.grip = grip
 end
 
 -- The column headings of the Quests and Shopping list tabs. They are drawn over the top of the scrolled area, so they stay in
@@ -522,18 +575,60 @@ function UI:UpdateShopButtons(r)
 			or paint("Ready.", C.green) }
 	readiness(search, searchReady)
 
-	save.label:SetText("Save as Auctionator list")
-	save.tip = { "Save it as an Auctionator shopping list",
-		"Makes a list called \"T0.5 Calc\" in Auctionator, replacing the last one, to search at the auction house whenever you like.",
+	save.label:SetText("Save as Auctionator lists")
+	save.tip = { "Save it as Auctionator shopping lists",
+		"Makes a list in Auctionator for each stage of the chain (\"T0.5 Calc - Stage 1 - Bracers\" and so on), replacing the last ones, to search at the auction house whenever you like.",
 		(not T05:CanSaveList() and paint("Needs Auctionator (a version with its shopping list API).", C.amber))
-			or (n == 0 and paint("There is nothing left to buy.", C.muted))
+			or (n == 0 and paint("There is nothing left to buy: saving empties the lists.", C.muted))
 			or paint("Ready: this works away from the auction house too.", C.green) }
 	readiness(save, saveReady)
 end
 
+-- Offsets are in the frame's own units, so a new scale would move the window (off the screen, even): they are converted to stay put.
 function UI:ApplyScale()
-	local s = tonumber(T05CalcDB.scale) or 1
-	self.frame:SetScale(max(0.5, min(1.5, s)))
+	local f = self.frame
+	local old, s = f:GetScale(), savedScale()
+	local point, rel, relPoint, x, y = f:GetPoint()
+	f:SetScale(s)
+	if point and old ~= s then
+		f:ClearAllPoints()
+		f:SetPoint(point, rel, relPoint, x * old / s, y * old / s)
+		self:SavePosition()
+	end
+	self:KeepReachable()
+end
+
+-- Free to leave the screen, the window could be left with none of it showing by a new scale or a smaller screen: it is nudged back
+-- until a strip does.
+function UI:KeepReachable()
+	local f = self.frame
+	local left = f:GetLeft()
+	if not left then return end                  -- no point yet
+	local s = f:GetScale()
+	local function nudge(lo, hi, size)           -- how far to move so that KEEP of lo..hi lies within 0..size
+		if hi < KEEP then return KEEP - hi end
+		if lo > size - KEEP then return size - KEEP - lo end
+		return 0
+	end
+	local dx = nudge(left * s, f:GetRight() * s, UIParent:GetWidth())
+	local dy = nudge(f:GetBottom() * s, f:GetTop() * s, UIParent:GetHeight())
+	if dx == 0 and dy == 0 then return end
+	local point, rel, relPoint, x, y = f:GetPoint()
+	f:ClearAllPoints()
+	f:SetPoint(point, rel, relPoint, x + dx / s, y + dy / s)
+	self:SavePosition()
+end
+
+-- /t05 reset: for a window dragged or sized somewhere awkward
+function UI:ResetWindow()
+	T05CalcDB.scale, T05CalcDB.height = nil, nil
+	if self.frame then
+		self:ApplyScale()
+		self.frame:SetHeight(H)
+		self.frame:ClearAllPoints()
+		self.frame:SetPoint("CENTER")
+	end
+	T05CalcDB.pos = nil
 end
 
 function UI:CreateHeader(f)

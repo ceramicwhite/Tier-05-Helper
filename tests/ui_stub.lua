@@ -18,7 +18,7 @@ local M = {}                                  -- implemented methods
 local NOOP = {}                               -- real methods that do nothing observable here
 for name in ([[
   SetFrameLevel SetToplevel EnableMouseWheel SetMovable SetResizable
-  SetMinResize SetMaxResize SetClampedToScreen SetUserPlaced StartSizing
+  SetMinResize SetMaxResize SetUserPlaced StartSizing
   RegisterForDrag SetScale SetClipsChildren SetID SetHitRectInsets EnableKeyboard
   SetAlpha  SetVertexColor SetBlendMode
   SetDrawLayer SetRotation SetDesaturated SetAtlas SetTextColor SetFontObject SetFont SetJustifyH
@@ -191,6 +191,8 @@ function M.GetAlpha(self) return self.__alpha end
 function M.SetAlpha(self, a) self.__alpha = a end
 function M.SetFrameLevel(self, l) self.__level = l end
 function M.SetScale(self, s) self.__scale = s end
+function M.SetClampedToScreen(self, on) self.__clamped = on and true or false end
+function M.IsClampedToScreen(self) return self.__clamped == true end
 function M.GetScale(self) return self.__scale or 1 end
 function M.GetEffectiveScale() return 1 end
 function M.SetParent(self, p) self.__parent = p; bump() end

@@ -645,18 +645,108 @@ test("Auctionator refusing the search is reported, not raised", function()
   H.truthy(table.concat(chat, "\n"):find("refused", 1, true), table.concat(chat, "\n"))
 end)
 
-test("saving makes an Auctionator shopping list called T0.5 Calc, with or without the auction house open", function()
+local STAGE_LISTS = { "T0.5 Calc - Stage 1 - Bracers", "T0.5 Calc - Stage 2 - Belt and Gloves",
+  "T0.5 Calc - Stage 3 - Legs, Shoulders, Boots", "T0.5 Calc - Stage 4 - Helm and Chest" }
+
+-- what was saved, by stage: item name -> amount (the stub's search string is "name";;amount)
+local function savedByStage(atr)
+  local lists, out = {}, {}
+  for _, l in ipairs(atr.lists) do lists[l.name] = l.strings end
+  for s, name in ipairs(STAGE_LISTS) do
+    H.truthy(lists[name], "a list called " .. name)
+    out[s] = {}
+    for _, str in ipairs(lists[name]) do
+      local item, qty = str:match('^"(.-)";;(%d+)$')
+      out[s][item] = tonumber(qty)
+    end
+  end
+  return out
+end
+
+test("saving makes one Auctionator shopping list for each stage, with what that stage asks for", function()
   local atr, chat = {}, {}
   local T05 = load({ prices = { [16203] = 12 * G }, atr = atr, chat = chat })       -- the auction house is shut
   local res = T05:Compute("DRUID", "A", { useInv = false, useProgress = false, ahOnly = true, buyT0 = false })
   H.truthy(T05:SaveShoppingList(res))
-  H.eq(#atr.lists, 1)
-  H.eq(atr.lists[1].name, "T0.5 Calc")
-  H.eq(atr.lists[1].caller, "T05Calc")
-  local found
-  for _, s in ipairs(atr.lists[1].strings) do if s:find("Greater Eternal Essence", 1, true) then found = s end end
-  H.eq(found, '"Greater Eternal Essence";;4', "the search string Auctionator's own converter made, with the amount")
-  H.truthy(table.concat(chat, "\n"):find("T0.5 Calc", 1, true))
+  H.eq(#atr.lists, 4)
+  for _, l in ipairs(atr.lists) do H.eq(l.caller, "T05Calc") end
+  local by = savedByStage(atr)
+  H.falsy(next(by[1]), "stage 1 asks for nothing the auction house sells: its list is emptied, not left stale")
+  H.eq(by[2]["Greater Eternal Essence"], 4)
+  H.eq(by[3]["Mooncloth"], 3)
+  H.eq(by[4]["Flask of Supreme Power"], 1)
+  H.falsy(by[3]["Greater Eternal Essence"], "only in the stage that asks for it")
+  H.truthy(table.concat(chat, "\n"):find("each stage", 1, true), table.concat(chat, "\n"))
+end)
+
+test("what you own goes to the earliest stage that asks for it", function()
+  -- Large Brilliant Shard: eight in stage 3, and one in stage 4 when you summon the Duke (Classic only)
+  local opts = { useInv = true, useProgress = false, ahOnly = true, buyT0 = false, duke = true }
+  local function shards(owned)
+    local atr = {}
+    local T05 = load({ classic = true, atr = atr, owned = { [14344] = owned } })
+    H.truthy(T05:SaveShoppingList(T05:Compute("DRUID", "A", opts)))
+    local by = savedByStage(atr)
+    return by[3]["Large Brilliant Shard"], by[4]["Large Brilliant Shard"]
+  end
+  local three, four = shards(3)
+  H.eq(three, 5); H.eq(four, 1)
+  three, four = shards(8)
+  H.eq(three, nil); H.eq(four, 1)
+end)
+
+test("the stage lists add up to the whole list, crafted reagents included", function()
+  local base = load()
+  local prices = allAtPrice(base, 1 * G)
+  for id, info in pairs(base.Data.items) do if info.craft then prices[id] = 5000 * G end end   -- crafting is cheaper for all
+  local atr = {}
+  local T05 = load({ prices = prices, atr = atr })
+  local res = T05:Compute("DRUID", "A", SCRATCH_BUY)
+  H.truthy(T05:SaveShoppingList(res))
+  local by, sum = savedByStage(atr), {}
+  for s = 1, 4 do for item, qty in pairs(by[s]) do sum[item] = (sum[item] or 0) + qty end end
+  local whole = termsByName((T05:ShoppingTerms(res)))
+  for item, t in pairs(whole) do H.eq(sum[item], t.quantity, item) end
+  for item in pairs(sum) do H.truthy(whole[item], item) end
+  H.eq(by[2]["Lesser Eternal Essence"], 12, "four Greater Eternal Essences at three each")
+  H.eq(by[3]["Lesser Eternal Essence"], 20, "twenty Enchanted Leathers at one each")
+end)
+
+test("saving with nothing left to buy empties the stage lists, so what you bought is not bought again", function()
+  local base = load()
+  local owned = {}
+  for id in pairs(base.Data.items) do owned[id] = 100 end
+  local atr, chat = {}, {}
+  local T05 = load({ atr = atr, chat = chat, owned = owned })
+  H.truthy(T05:SaveShoppingList(T05:Compute("DRUID", "A", { useInv = true, useProgress = false, buyT0 = false })))
+  local by = savedByStage(atr)
+  for s = 1, 4 do H.falsy(next(by[s]), "stage " .. s) end
+end)
+
+test("with nothing to list only because the game has not loaded the names, the old lists are left alone", function()
+  local atr = {}
+  local base = load()
+  local wrist = base.Data.sets.DRUID.WRIST[1]
+  local owned = {}
+  for id in pairs(base.Data.items) do owned[id] = 100 end
+  local T05 = load({ atr = atr, owned = owned, bind = {} })
+  local res = T05:Compute("DRUID", "A", { useInv = true, useProgress = false, buyT0 = true })   -- the T0 pieces have no name yet
+  local _, skipped = T05:ShoppingTerms(res)
+  H.truthy(skipped > 0 and wrist, "there are pieces with no name: " .. skipped)
+  H.falsy(T05:SaveShoppingList(res))
+  H.eq(#atr.lists, 0)
+end)
+
+test("each T0 piece is on its own stage's list", function()
+  local base = load()
+  local wrist, head = base.Data.sets.DRUID.WRIST[1], base.Data.sets.DRUID.HEAD[1]
+  local atr = {}
+  local T05 = load({ atr = atr, names = { [wrist] = "Wildheart Bracers", [head] = "Wildheart Cowl" }, bind = { [wrist] = 2, [head] = 2 } })
+  H.truthy(T05:SaveShoppingList(T05:Compute("DRUID", "A", SCRATCH_BUY)))
+  local by = savedByStage(atr)
+  H.eq(by[1]["Wildheart Bracers"], 1)
+  H.eq(by[4]["Wildheart Cowl"], 1)
+  H.falsy(by[1]["Wildheart Cowl"])
 end)
 
 test("a list Auctionator cannot make is reported, not raised", function()

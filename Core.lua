@@ -4,7 +4,7 @@ local ADDON, T05 = ...
 local D = T05.Data
 local CALLER = "T05Calc"
 
-T05.version = "0.5.1"
+T05.version = "0.6.0"
 
 ---------------------------------------------------------------------------
 -- API compatibility (Classic Era / SoD / Hardcore / Anniversary)
@@ -511,10 +511,11 @@ function T05:Compute(class, faction, opts)
 	local prog = self:ComputeProgress(class, faction, own and opts.useProgress)
 	local set = D.sets[class]
 
-	local need, order, firstStage, rankOf = {}, {}, {}, {}
+	local need, order, firstStage, rankOf, byStage = {}, {}, {}, {}, {}
 	local function addItem(id, qty, s)
-		if not need[id] then need[id] = 0; order[#order + 1] = id; firstStage[id] = s; rankOf[id] = #order end
+		if not need[id] then need[id] = 0; order[#order + 1] = id; firstStage[id] = s; rankOf[id] = #order; byStage[id] = {} end
 		need[id] = need[id] + qty
+		byStage[id][s] = (byStage[id][s] or 0) + qty
 	end
 
 	local res = { class = class, faction = faction, own = own, prog = prog,
@@ -569,7 +570,7 @@ function T05:Compute(class, faction, opts)
 		local have = opts.useInv and (self:Count(id)) or 0
 		local missing = max(0, need[id] - have)
 		local e = { id = id, need = need[id], have = have, missing = missing, src = info.src,
-			stage = firstStage[id], where = info.where, order = rankOf[id] }
+			stage = firstStage[id], byStage = byStage[id], where = info.where, order = rankOf[id] }
 		local unit, usrc, age = self:UnitPrice(id)
 		e.unit, e.unitSrc, e.age = unit, usrc, age
 		-- Loot or a quest item that the auction house has a price for can be bought instead of farmed. (One that binds when picked up, or
@@ -750,7 +751,7 @@ function T05:PrintQuests()
 end
 
 ---------------------------------------------------------------------------
--- Auctionator: everything still to buy, as one list searched all at once
+-- Auctionator: everything still to buy, searched all at once, or saved as a list for each stage
 ---------------------------------------------------------------------------
 local LIST_NAME = "T0.5 Calc"
 
@@ -766,7 +767,9 @@ end
 -- were left out because the game has not told us their name yet. An item that is cheaper to craft is searched for as its reagents
 -- (and a reagent that is cheaper to craft as its own), in the amounts the crafts need; vendor items and loot are not on the auction
 -- house. The T0 pieces you do not have are included when the report counts them (they cannot be bought if they are Bind on Pickup).
-function T05:ShoppingTerms(r)
+-- upTo: only what stages 1 to upTo ask for (every stage without it).
+function T05:ShoppingTerms(r, upTo)
+	upTo = upTo or #D.stages
 	local want, order = {}, {}
 	local function add(id, qty)
 		if not want[id] then want[id] = 0; order[#order + 1] = id end
@@ -789,11 +792,15 @@ function T05:ShoppingTerms(r)
 		end
 	end
 	for _, e in ipairs(r.items) do
-		if e.src == "ah" and e.missing > 0 then need(e.id, e.missing, e.bestSrc == "craft", 0) end
+		if e.src == "ah" then
+			local missing = -e.have
+			for s = 1, upTo do missing = missing + (e.byStage[s] or 0) end
+			if missing > 0 then need(e.id, missing, e.bestSrc == "craft", 0) end
+		end
 	end
 	if r.buyT0 then
 		for _, p in ipairs(r.t0) do
-			if not p.have and p.bind ~= "BoP" then add(p.t0, 1) end
+			if p.stage <= upTo and not p.have and p.bind ~= "BoP" then add(p.t0, 1) end
 		end
 	end
 	local terms, skipped = {}, 0
@@ -851,30 +858,61 @@ function T05:SearchAH(r)
 	return true
 end
 
--- Saves the list in Auctionator, under the name "T0.5 Calc" (replacing the last one), to run at the auction house whenever
+-- The shopping terms split by the stage that needs them: stage s gets what buying for stages 1 to s asks for, less what the stages
+-- before it already ask for. So what you own goes to the earliest stage, and the stages' terms add up to the whole list.
+function T05:StageShoppingTerms(r)
+	local stages, before, skipped = {}, {}, 0
+	for s = 1, #D.stages do
+		local terms
+		terms, skipped = self:ShoppingTerms(r, s)
+		stages[s] = {}
+		for _, t in ipairs(terms) do
+			local qty = t.quantity - (before[t.searchString] or 0)
+			if qty > 0 then stages[s][#stages[s] + 1] = { searchString = t.searchString, quantity = qty, isExact = true } end
+			before[t.searchString] = t.quantity
+		end
+	end
+	return stages, skipped
+end
+
+-- Saves a list in Auctionator for each stage, "T0.5 Calc - Stage 1 - Bracers" and so on (replacing the last ones), to run at the
+-- auction house whenever. A stage with nothing left to buy gets an empty list, so an old one does not stay behind. Auctionator opens
+-- the list made last, so they are made backwards, the empty ones first: the one that opens is the earliest with something to buy.
 function T05:SaveShoppingList(r)
 	local convert, create = atrApi("ConvertToSearchString"), atrApi("CreateShoppingList")
 	if not (convert and create) then
 		self:Print("This needs Auctionator (a version with its shopping list API). Install or update it.")
 		return false
 	end
-	local terms, skipped = self:ShoppingTerms(r)
-	if #terms == 0 then
+	local stages, skipped = self:StageShoppingTerms(r)
+	local lists, counts, total = {}, {}, 0
+	for s, terms in ipairs(stages) do
+		lists[s] = {}
+		for _, term in ipairs(terms) do
+			local ok, str = pcall(convert, CALLER, term)
+			if ok and type(str) == "string" then lists[s][#lists[s] + 1] = str end
+		end
+		counts[s] = string.format("stage %d: %d", s, #lists[s])
+		total = total + #lists[s]
+	end
+	-- nothing to buy still makes the (empty) lists, or what you have bought would stay listed; names not loaded yet must not wipe them
+	if total == 0 and skipped > 0 then
 		self:Print("There is nothing to put in a list." .. skippedNote(skipped))
 		return false
 	end
-	local strings = {}
-	for _, term in ipairs(terms) do
-		local ok, s = pcall(convert, CALLER, term)
-		if ok and type(s) == "string" then strings[#strings + 1] = s end
+	for _, empty in ipairs({ true, false }) do
+		for s = #D.stages, 1, -1 do
+			if (#lists[s] == 0) == empty then
+				local ok, err = pcall(create, CALLER, LIST_NAME .. " - " .. D.stages[s].title, lists[s])
+				if not ok then
+					self:Print("Auctionator could not make the list: " .. tostring(err))
+					return false
+				end
+			end
+		end
 	end
-	local ok, err = pcall(create, CALLER, LIST_NAME, strings)
-	if not ok then
-		self:Print("Auctionator could not make the list: " .. tostring(err))
-		return false
-	end
-	self:Print(string.format("Saved the Auctionator shopping list \"%s\" with %d items (it replaces the last one). It is in Auctionator's Shopping tab at the auction house.%s",
-		LIST_NAME, #strings, skippedNote(skipped)))
+	self:Print(string.format("Saved an Auctionator shopping list for each stage, named \"%s - Stage ...\" (they replace the last ones). Items by %s. They are in Auctionator's Shopping tab at the auction house.%s",
+		LIST_NAME, table.concat(counts, ", "), skippedNote(skipped)))
 	return true
 end
 
@@ -1139,12 +1177,16 @@ SlashCmdList["T05CALC"] = function(msg)
 	elseif cmd == "scale" then
 		local v = tonumber(rest)
 		if v and v >= 0.5 and v <= 1.5 then
+			T05.UI:Create()                -- built at the old scale first, so that ApplyScale can keep it where it is
 			T05CalcDB.scale = v
-			if T05.UI.frame then T05.UI:ApplyScale() end
+			T05.UI:ApplyScale()
 			T05:Print("Window scale: " .. v)
 		else
 			T05:Print("Usage: /t05 scale 0.8   (between 0.5 and 1.5; now " .. (T05CalcDB.scale or 1) .. ")")
 		end
+	elseif cmd == "reset" then
+		T05.UI:ResetWindow()
+		T05:Print("The window is back in the middle of the screen at its normal size.")
 	elseif cmd == "faction" then
 		T05.viewFaction = (rest:sub(1, 1) == "h") and "H" or "A"
 		T05:Print("Showing faction: " .. (T05.viewFaction == "H" and "Horde" or "Alliance"))
@@ -1157,7 +1199,8 @@ SlashCmdList["T05CALC"] = function(msg)
 		T05:Print("/t05 price - re-read Auctionator prices and check the scan")
 		T05:Print("/t05 class <name> - view another class (warrior, mage, druid...)")
 		T05:Print("/t05 faction alliance or /t05 faction horde")
-		T05:Print("/t05 scale <0.5-1.5> - make the window smaller or larger")
+		T05:Print("/t05 scale <0.5-1.5> - make the window smaller or larger (or drag its bottom right corner)")
+		T05:Print("/t05 reset - put the window back in the middle at its normal size")
 		T05:Print("/t05 minimap - hide or show the minimap button")
 	end
 end

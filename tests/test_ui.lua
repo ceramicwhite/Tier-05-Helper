@@ -889,14 +889,20 @@ test("the search button looks ready only when it can work", function()
   H.falsy(gold(T05.UI.shopButtons.save))
 end)
 
-test("the save button makes the Auctionator list wherever you are", function()
+test("the save button makes an Auctionator list for each stage, wherever you are", function()
   local atr = {}
   local T05, env = open({ atr = atr })
   shoppingTab(T05, env)
   T05.UI.shopButtons.save:Click()
-  H.eq(#atr.lists, 1)
-  H.eq(atr.lists[1].name, "T0.5 Calc")
-  H.eq(#atr.lists[1].strings, #T05:ShoppingTerms(T05.UI.report))
+  H.eq(#atr.lists, #T05.Data.stages)
+  local items = 0
+  for _, l in ipairs(atr.lists) do
+    H.truthy(l.name:find("^T0%.5 Calc %- Stage %d"), l.name)
+    items = items + #l.strings
+  end
+  H.truthy(items >= #T05:ShoppingTerms(T05.UI.report), "everything on the list is on one of them")
+  Stub.fire(T05.UI.shopButtons.save, "OnEnter")
+  H.truthy(Stub.tooltipText(env.GameTooltip):find("each stage", 1, true), Stub.tooltipText(env.GameTooltip))
 end)
 
 test("without Auctionator the buttons explain what they need instead of failing", function()
@@ -1427,4 +1433,140 @@ test("a version's piece shows the T0.5 mark on the Quests tab, and another class
   for _, row in ipairs(T052.UI.rows) do
     if row:IsShown() and row.itemID then H.eq(row.c[1]:GetText(), "", "no tick on a class you are only planning") end
   end
+end)
+
+---------------------------------------------------------------------------
+-- The window's place and size: dragged partly off the screen, resized by its bottom right corner
+---------------------------------------------------------------------------
+local function near(a, b, what) H.truthy(math.abs(a - b) < 0.01, (what or "") .. " " .. a .. " is not " .. b) end
+
+-- Drag the grip so the window's bottom right corner would be w wide and h tall on screen.
+local function dragGrip(T05, env, w, h)
+  local f, grip = T05.UI.frame, T05.UI.grip
+  local s = f:GetScale()
+  local left, top, right, bottom = f:GetLeft() * s, f:GetTop() * s, f:GetRight() * s, f:GetBottom() * s
+  env.IsMouseButtonDown = function() return true end
+  env.GetCursorPosition = function() return right, bottom end
+  Stub.fire(grip, "OnMouseDown", "LeftButton")
+  env.GetCursorPosition = function() return left + w, top - h end
+  Stub.fire(grip, "OnUpdate", 0.016)
+  return left, top
+end
+
+test("the window may be dragged partly off the screen", function()
+  local T05 = open()
+  H.falsy(T05.UI.frame:IsClampedToScreen())
+end)
+
+test("the resize grip sits in the window's bottom right corner", function()
+  local T05 = open()
+  local f, grip = T05.UI.frame, T05.UI.grip
+  H.truthy(Stub.visible(grip) and Stub.within(grip, f))
+  H.truthy(f:GetRight() - grip:GetRight() < 4 and grip:GetBottom() - f:GetBottom() < 4)
+  H.falsy(Stub.overlaps(grip, T05.UI.stamp), "clear of the time stamp")
+end)
+
+test("dragging the corner resizes the window: the width scales it, the height shows more, the top left stays put", function()
+  local T05, env = open()
+  local f = T05.UI.frame
+  local left, top = dragGrip(T05, env, 960, 960)          -- 800 wide at 1.2, and 800 tall inside
+  near(f:GetScale(), 1.2, "scale")
+  near(f:GetHeight(), 800, "height")
+  local point, _, rel, x, y = f:GetPoint()
+  H.eq(point, "TOPLEFT"); H.eq(rel, "BOTTOMLEFT")
+  near(x * 1.2, left, "left"); near(y * 1.2, top, "top")
+  Stub.fire(T05.UI.grip, "OnMouseUp", "LeftButton")
+  H.falsy(T05.UI.grip:GetScript("OnUpdate"), "let go")
+  near(env.T05CalcDB.scale, 1.2); near(env.T05CalcDB.height, 800)
+  H.eq(env.T05CalcDB.pos[1], "TOPLEFT")
+end)
+
+test("the corner stops at the smallest and largest sizes, and a lost release still ends the drag", function()
+  local T05, env = open()
+  local f = T05.UI.frame
+  dragGrip(T05, env, 5000, 5000)
+  near(f:GetScale(), 1.5); near(f:GetHeight(), 1200)
+  Stub.fire(T05.UI.grip, "OnMouseUp", "LeftButton")
+  dragGrip(T05, env, 10, 10)
+  near(f:GetScale(), 0.5); near(f:GetHeight(), 360)
+  env.IsMouseButtonDown = function() return false end
+  Stub.fire(T05.UI.grip, "OnUpdate", 0.016)
+  H.falsy(T05.UI.grip:GetScript("OnUpdate"))
+  near(env.T05CalcDB.height, 360)
+  Stub.fire(T05.UI.grip, "OnMouseDown", "RightButton")
+  H.falsy(T05.UI.grip:GetScript("OnUpdate"), "only the left button resizes")
+end)
+
+test("the size is remembered, and a bad saved height is ignored", function()
+  local T05 = open({ saved = { scale = 0.8, height = 500 } })
+  near(T05.UI.frame:GetScale(), 0.8); near(T05.UI.frame:GetHeight(), 500)
+  near(open({ saved = { height = "tall" } }).UI.frame:GetHeight(), 700)
+  near(open({ saved = { height = 5 } }).UI.frame:GetHeight(), 360)
+end)
+
+test("a short window keeps its header and footer, and making it taller never leaves the list scrolled past its end", function()
+  local T05, env = open()
+  goTab(T05, "shopping")
+  local f, sf = T05.UI.frame, T05.UI.scroll
+  Stub.resize(env, f, f:GetWidth(), 360)
+  for _, t in ipairs(T05.UI.toggles) do H.truthy(Stub.within(t, f), "the switches stay in the window") end
+  sf:ScrollTo(1e6)
+  local before = sf:GetVerticalScroll()
+  H.truthy(before > 0, "the list scrolls")
+  Stub.resize(env, f, f:GetWidth(), 1000)
+  H.truthy(sf:GetVerticalScroll() < before)
+  H.truthy(sf:GetVerticalScroll() <= math.max(0, sf.contentHeight - sf:GetHeight()) + 0.01)
+end)
+
+test("/t05 reset puts the window back: middle of the screen, full size", function()
+  local T05, env = open({ saved = { scale = 0.6, height = 400, pos = { "TOPLEFT", "BOTTOMLEFT", -600, 100 } } })
+  env.SlashCmdList.T05CALC("reset")
+  near(T05.UI.frame:GetScale(), 1); near(T05.UI.frame:GetHeight(), 700)
+  H.eq(T05.UI.frame:GetPoint(), "CENTER")
+  H.falsy(env.T05CalcDB.pos or env.T05CalcDB.height or env.T05CalcDB.scale)
+end)
+
+test("/t05 scale keeps the window where it is on the screen, rather than moving it by the new scale", function()
+  local T05, env = open({ saved = { pos = { "TOPLEFT", "BOTTOMLEFT", 200, 750 } } })
+  env.SlashCmdList.T05CALC("scale 1.5")
+  local _, _, _, x, y = T05.UI.frame:GetPoint()
+  near(x * 1.5, 200, "left"); near(y * 1.5, 750, "top")
+  near(env.T05CalcDB.pos[3] * 1.5, 200, "and saved that way")
+end)
+
+test("/t05 scale before the window was ever opened keeps its saved place too", function()
+  local T05, env = Boot.boot({ saved = { pos = { "TOPLEFT", "BOTTOMLEFT", 200, 750 } } })
+  env.SlashCmdList.T05CALC("scale 1.5")
+  local _, _, _, x, y = T05.UI.frame:GetPoint()
+  near(x * 1.5, 200, "left"); near(y * 1.5, 750, "top")
+  H.falsy(T05.UI.frame:IsShown(), "and does not open it")
+end)
+
+test("a window left wholly off the screen is brought back until a strip of it shows", function()
+  for _, case in ipairs({ { -5000, 600 }, { 5000, 600 }, { 100, -5000 }, { 100, 5000 } }) do
+    local T05, env = open({ saved = { pos = { "TOPLEFT", "BOTTOMLEFT", case[1], case[2] } } })
+    local f, sw, sh = T05.UI.frame, env.UIParent:GetWidth(), env.UIParent:GetHeight()
+    local across = math.min(f:GetRight(), sw) - math.max(f:GetLeft(), 0)
+    local down = math.min(f:GetTop(), sh) - math.max(f:GetBottom(), 0)
+    H.truthy(across >= 40 and down >= 40, case[1] .. "," .. case[2] .. " shows " .. across .. " by " .. down)
+  end
+end)
+
+test("a window partly off the screen stays where it was put", function()
+  local T05 = open({ saved = { pos = { "TOPLEFT", "BOTTOMLEFT", -600, 500 } } })
+  near(T05.UI.frame:GetLeft(), -600); near(T05.UI.frame:GetTop(), 500)
+end)
+
+test("shrinking a window that is mostly off the left edge does not lose it", function()
+  local T05, env = open({ saved = { pos = { "TOPLEFT", "BOTTOMLEFT", -600, 600 } } })
+  env.SlashCmdList.T05CALC("scale 0.7")
+  H.truthy(T05.UI.frame:GetRight() * 0.7 >= 39.99, "right edge at " .. T05.UI.frame:GetRight() * 0.7)
+end)
+
+test("the saved size is a round number, though the client hands the scale back with float noise", function()
+  local T05, env = open()
+  dragGrip(T05, env, 640, 500)
+  T05.UI.frame.GetScale = function() return 0.80000001192093 end
+  Stub.fire(T05.UI.grip, "OnMouseUp", "LeftButton")
+  H.eq(env.T05CalcDB.scale, 0.8)
 end)
